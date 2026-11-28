@@ -15,6 +15,9 @@ const eventBufferSize = 256
 // sessionBlobValue is the fake session the Messenger hands out once paired.
 const sessionBlobValue = "fake-session-v1"
 
+// PhoneID is the paired phone ID of every fake Messenger.
+const PhoneID = "fake-phone-1"
+
 // Options configures a fake Messenger. The zero value is an unpaired
 // Messenger whose pairing succeeds at once, using the real clock.
 type Options struct {

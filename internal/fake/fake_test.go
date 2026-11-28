@@ -264,3 +264,24 @@ func TestDeletingLastMessageRefreshesPreview(t *testing.T) {
 		t.Fatalf("preview not refreshed: %+v", conv)
 	}
 }
+
+func TestSetStateWithCause(t *testing.T) {
+	m := newReady(t)
+	m.SetStateWithCause(domain.StateReconnecting, domain.CauseNetwork, nil)
+	got := next(t, m).(domain.ConnStateChanged)
+	if got.State != domain.StateReconnecting || got.Cause != domain.CauseNetwork {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestPairedPhoneIDStableAcrossRefresh(t *testing.T) {
+	m := newReady(t)
+	before, err := m.PairedPhoneID()
+	if err != nil || before == "" {
+		t.Fatalf("PairedPhoneID: %q, %v", before, err)
+	}
+	m.RefreshSession()
+	if after, _ := m.PairedPhoneID(); after != before {
+		t.Fatalf("phone ID changed on refresh: %q -> %q", before, after)
+	}
+}

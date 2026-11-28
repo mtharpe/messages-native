@@ -29,10 +29,12 @@ type ConversationUpdated struct {
 	Conversation Conversation
 }
 
-// ConnStateChanged reports a new connection state. Err is set for StateError
-// and may explain StateUnpaired after a fatal error.
+// ConnStateChanged reports a new connection state. Cause classifies a
+// failure (CauseNetwork means offline). Err is set for StateError and may
+// explain StateUnpaired after a fatal error; it never carries raw error text.
 type ConnStateChanged struct {
 	State ConnState
+	Cause ConnCause
 	Err   error
 }
 

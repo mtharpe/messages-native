@@ -109,3 +109,47 @@ Contract notes:
 
 Step 4 (gmclient) can begin as soon as step 1 (go.mod) and step 2 (domain port) exist. First PR:
 `convert.go` + `errors.go` with unit tests (no network), then pairing against a real phone.
+
+## 7. Implementation notes from #5 (verified against v0.2611.0)
+
+Corrections to the sections above, found while implementing `internal/gmclient`:
+
+- **Tmp IDs are random UUIDs.** `util.GenerateTmpID()` returns `uuid.NewString()` ("matches what the
+  native app does"). The "tmp_" + digits format is from older libgm. `domain.NewTmpID` follows.
+- **No "keys rejected" / "permission denied" sentinels in v0.2611.0** (`ErrPairingKeysRejected`,
+  `ErrPairingPermissionDenied` were added later on master). Session-fatal errors at this version, as the
+  bridge treats them: `events.ErrRequestedEntityNotFound`, `events.ErrInvalidCredentials`, HTTP 401/403 on
+  polling, `RevokePairData`, `GaiaLoggedOut`. Add the newer sentinels when libgm is upgraded.
+- **`events.ClientReady` is never emitted.** Ready = `Connect` returned; `BROWSER_ACTIVE` restores Ready
+  after `BROWSER_INACTIVE*`.
+- **`Connect(ctx)` ties the long poll to ctx.** gmclient passes its own lifetime context, so a caller's
+  timeout cannot silently kill the connection.
+- **Timestamps:** messages and conversations are in microseconds; the paging cursor `LastItemTimestamp` is
+  in milliseconds.
+- **Status ranges:** 1–99 outgoing, 100–199 incoming, 200–299 tombstones (skipped);
+  `MESSAGE_DELETED` / `OUTGOING_DELETED` become `MessageDeleted`.
+
+### R-LG-1 audit of libgm log calls (v0.2611.0)
+
+A level cap at Info is **not enough**. These Warn/Error sites carry content:
+
+| Site | Level | Field | Content |
+|---|---|---|---|
+| `event_handler.go:360` | Warn | `evt_data`, `decrypted_data` | base64 of the **decrypted payload** (unknown event types) |
+| `longpoll.go:724` | Warn | `data` | raw long-poll block |
+| `longpoll.go:548` | Error | `resp_body` | HTTP response body on 401/403 |
+| `session_handler.go:423,425` | Error | `message_ids` | message IDs |
+| `client.go:424` | Error | `device_id` | device ID |
+| `pair_google.go:395` | Warn | `devices` | device list (Gaia pairing, unused here) |
+
+Mitigation in `gmclient/logging.go`: libgm gets `zerolog.Nop()` by default. With `LibgmDebug`, it is capped
+at Info **and** every line goes through an allowlist writer that keeps only `level`, `time`, `message`
+and `component`. Tests: `TestLibgmLoggerKeepsOnlyAllowlistedFields`, `TestCanaryNeverLogged` (R-LG-4).
+
+### Offline testing
+
+`gmclient` talks to libgm through an internal `protocol` interface (`protocol.go`); `libgm_protocol.go` is
+the only adapter. Tests replace it with a synthetic fake phone (`fakeproto_test.go`) built from `gmproto`
+messages with fictional data, so `messengertest.Run` runs offline under `-race` and **no capture is
+needed** (ADR §10.2). The live run (build tag `integration`, `GM_LIVE=1`, `SendTo(GM_LIVE_CONV_ID)`) is
+still to be written once a throwaway phone is available.

@@ -27,6 +27,7 @@ func Run(t *testing.T, newMessenger factory, opts ...Option) {
 		{"RequiresPairing", testRequiresPairing},
 		{"PairingEmitsSessionChanged", testPairingEmitsSessionChanged},
 		{"ConnectReachesReady", testConnectReachesReady},
+		{"PairedPhoneIDStable", testPairedPhoneIDStable},
 		{"ListConversations", testListConversations},
 		{"FetchMessages", testFetchMessages},
 		{"FetchMessagesPaging", testFetchMessagesPaging},
@@ -55,6 +56,8 @@ func testRequiresPairing(t *testing.T, newMessenger factory, _ config) {
 	expectErr(t, "Connect before pairing", m.Connect(ctx), domain.ErrNotPaired)
 	_, err := m.SessionBlob()
 	expectErr(t, "SessionBlob before pairing", err, domain.ErrNotPaired)
+	_, err = m.PairedPhoneID()
+	expectErr(t, "PairedPhoneID before pairing", err, domain.ErrNotPaired)
 	_, err = m.ListConversations(ctx, conversationLimit)
 	expectErr(t, "ListConversations before connect", err, domain.ErrNotConnected)
 	err = m.SendText(ctx, "any", domain.NewTmpID(), "hello")
@@ -69,6 +72,34 @@ func testPairingEmitsSessionChanged(t *testing.T, newMessenger factory, _ config
 	if err != nil || len(blob) == 0 {
 		t.Fatalf("SessionBlob after pairing: %d bytes, err %v", len(blob), err)
 	}
+}
+
+// testPairedPhoneIDStable: the ID exists after pairing, is the same after
+// Connect (which refreshes the token on a real backend), is not the session
+// blob, and is gone after Unpair.
+func testPairedPhoneIDStable(t *testing.T, newMessenger factory, _ config) {
+	m := fresh(t, newMessenger)
+	pair(t, m)
+	paired, err := m.PairedPhoneID()
+	if err != nil || paired == "" {
+		t.Fatalf("PairedPhoneID after pairing: %q, %v", paired, err)
+	}
+	blob, _ := m.SessionBlob()
+	if paired == string(blob) {
+		t.Fatal("PairedPhoneID must not be the session blob")
+	}
+	if err := m.Connect(testContext(t, EventTimeout)); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	awaitState(t, m, domain.StateReady)
+	if connected, _ := m.PairedPhoneID(); connected != paired {
+		t.Fatal("PairedPhoneID changed across Connect")
+	}
+	if err := m.Unpair(testContext(t, EventTimeout)); err != nil {
+		t.Fatalf("Unpair: %v", err)
+	}
+	_, err = m.PairedPhoneID()
+	expectErr(t, "PairedPhoneID after Unpair", err, domain.ErrNotPaired)
 }
 
 func testConnectReachesReady(t *testing.T, newMessenger factory, _ config) {

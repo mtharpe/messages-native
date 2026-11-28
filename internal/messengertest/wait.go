@@ -36,13 +36,17 @@ func awaitEvent(t *testing.T, m domain.Messenger, match func(domain.Event) bool)
 	}
 }
 
-// awaitState waits for a ConnStateChanged to the given state.
+// awaitState waits for a ConnStateChanged to the given state, and checks
+// that it carries no failure cause (the suite only drives healthy paths).
 func awaitState(t *testing.T, m domain.Messenger, want domain.ConnState) {
 	t.Helper()
-	awaitEvent(t, m, func(ev domain.Event) bool {
+	ev := awaitEvent(t, m, func(ev domain.Event) bool {
 		changed, ok := ev.(domain.ConnStateChanged)
 		return ok && changed.State == want
 	})
+	if cause := ev.(domain.ConnStateChanged).Cause; cause != domain.CauseNone {
+		t.Fatalf("state %s reported with cause %s on a healthy path", want, cause)
+	}
 }
 
 func isSessionChanged(ev domain.Event) bool {

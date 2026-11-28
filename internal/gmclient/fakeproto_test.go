@@ -1,0 +1,278 @@
+package gmclient
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+
+	"messages-native/internal/domain"
+)
+
+// Synthetic, fictional test data only (ADR §10.2): no capture, nothing to scrub.
+const (
+	canaryQR      = "https://support.google.com/messages/?p=web_computer#?c=CANARY-QR-key-material"
+	canaryToken   = `{"tachyon_token":"CANARY-TOKEN-secret","mobile":{"sourceID":"phone-device-1"}}`
+	canaryBody    = "CANARY-BODY-hello"
+	fakeOutgoing  = "participant-me"
+	fakeSIMID     = "sim-1"
+	fakeBaseMicro = int64(1_790_000_000_000_000) // a fixed instant, in µs
+)
+
+// phone is the shared state of the fake world: what the "phone" holds.
+type phone struct {
+	mu            sync.Mutex
+	conversations []*gmproto.Conversation
+	messages      map[string][]*gmproto.Message
+	nextID        int
+	sent          []*gmproto.SendMessageRequest
+
+	pairOnLogin   bool  // StartLogin is followed by a scan
+	connectErr    error // returned by Connect
+	sendErr       error // returned by SendMessage
+	sendStatus    gmproto.SendMessageResponse_Status
+	unpairErr     error
+	sessionJSON   atomic.Value  // what MarshalSession returns; default canaryToken
+	connectBlock  chan struct{} // when set, Connect waits for it or ctx
+	unpairCalls   atomic.Int32
+	factoryCalls  atomic.Int32
+	networkCalls  atomic.Int32
+	setActive     atomic.Int32
+	reconnects    atomic.Int32
+	refreshes     atomic.Int32
+	lastSessionIn atomic.Value // []byte given to the factory
+	handlers      []func(any)
+}
+
+func newPhone() *phone {
+	ph := &phone{messages: map[string][]*gmproto.Message{}, pairOnLogin: true, sendStatus: gmproto.SendMessageResponse_SUCCESS}
+	for i, name := range []string{"Alex Example", "Sam Sample", "Book club"} {
+		convID := "conv-" + string(rune('1'+i))
+		contactID := "participant-" + string(rune('a'+i))
+		ph.conversations = append(ph.conversations, &gmproto.Conversation{
+			ConversationID:       convID,
+			Name:                 name,
+			LastMessageTimestamp: fakeBaseMicro - int64(i)*int64(time.Hour/time.Microsecond),
+			DefaultOutgoingID:    fakeOutgoing,
+			IsGroupChat:          i == 2,
+			Participants: []*gmproto.Participant{
+				{ID: &gmproto.SmallInfo{ParticipantID: fakeOutgoing}, IsMe: true},
+				{ID: &gmproto.SmallInfo{ParticipantID: contactID}, FullName: name},
+			},
+			LatestMessage: &gmproto.LatestMessage{DisplayContent: "latest"},
+		})
+		for j := range 3 {
+			ph.addMessage(convID, contactID, "message", gmproto.MessageStatusType_INCOMING_COMPLETE,
+				fakeBaseMicro-int64(i)*int64(time.Hour/time.Microsecond)-int64(3-j)*int64(time.Minute/time.Microsecond), "")
+		}
+	}
+	return ph
+}
+
+func (ph *phone) addMessage(convID, participantID, text string, status gmproto.MessageStatusType, micros int64, tmpID string) *gmproto.Message {
+	ph.nextID++
+	msg := &gmproto.Message{
+		MessageID:      "msg-" + itoa(ph.nextID),
+		ConversationID: convID,
+		ParticipantID:  participantID,
+		Timestamp:      micros,
+		TmpID:          tmpID,
+		MessageStatus:  &gmproto.MessageStatus{Status: status},
+		MessageInfo: []*gmproto.MessageInfo{{Data: &gmproto.MessageInfo_MessageContent{
+			MessageContent: &gmproto.MessageContent{Content: text},
+		}}},
+	}
+	ph.messages[convID] = append(ph.messages[convID], msg)
+	return msg
+}
+
+// push delivers a libgm event to the newest protocol instance's handler.
+func (ph *phone) push(evt any) {
+	ph.mu.Lock()
+	var handler func(any)
+	if n := len(ph.handlers); n > 0 {
+		handler = ph.handlers[n-1]
+	}
+	ph.mu.Unlock()
+	if handler != nil {
+		handler(evt)
+	}
+}
+
+func (ph *phone) factory(session []byte, handler func(any), _ zerolog.Logger) (protocol, error) {
+	ph.factoryCalls.Add(1)
+	ph.lastSessionIn.Store(append([]byte(nil), session...))
+	if _, err := phoneIDFromSession(session); session != nil && err != nil {
+		return nil, domain.ErrSessionCorrupt
+	}
+	ph.mu.Lock()
+	ph.handlers = append(ph.handlers, handler)
+	ph.mu.Unlock()
+	return &fakeProtocol{phone: ph, handler: handler}, nil
+}
+
+// fakeProtocol is one "libgm client" talking to the fake phone.
+type fakeProtocol struct {
+	phone   *phone
+	handler func(any)
+}
+
+func (p *fakeProtocol) net() { p.phone.networkCalls.Add(1) }
+
+func (p *fakeProtocol) FetchConfig(context.Context) error { p.net(); return nil }
+
+func (p *fakeProtocol) StartLogin(context.Context) (string, error) {
+	p.net()
+	if p.phone.pairOnLogin {
+		go p.handler(pairedSignal{}) // the phone scans the code
+	}
+	return canaryQR, nil
+}
+
+func (p *fakeProtocol) RefreshPhoneRelay() (string, error) {
+	p.net()
+	p.phone.refreshes.Add(1)
+	return canaryQR, nil
+}
+
+func (p *fakeProtocol) Connect(ctx context.Context) error {
+	p.net()
+	if block := p.phone.connectBlock; block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return p.phone.connectErr
+}
+
+func (p *fakeProtocol) Reconnect(context.Context) error {
+	p.net()
+	p.phone.reconnects.Add(1)
+	return nil
+}
+
+func (p *fakeProtocol) Disconnect() {}
+
+func (p *fakeProtocol) SetActiveSession(context.Context) error {
+	p.net()
+	p.phone.setActive.Add(1)
+	return nil
+}
+
+func (p *fakeProtocol) ListConversations(_ context.Context, req *gmproto.ListConversationsRequest) (*gmproto.ListConversationsResponse, error) {
+	p.net()
+	p.phone.mu.Lock()
+	defer p.phone.mu.Unlock()
+	convs := append([]*gmproto.Conversation(nil), p.phone.conversations...)
+	if int64(len(convs)) > req.GetCount() {
+		convs = convs[:req.GetCount()]
+	}
+	return &gmproto.ListConversationsResponse{Conversations: convs}, nil
+}
+
+func (p *fakeProtocol) GetConversation(_ context.Context, convID string) (*gmproto.Conversation, error) {
+	p.net()
+	p.phone.mu.Lock()
+	defer p.phone.mu.Unlock()
+	for _, conv := range p.phone.conversations {
+		if conv.GetConversationID() == convID {
+			return conv, nil
+		}
+	}
+	return nil, events.ErrRequestedEntityNotFound
+}
+
+// FetchMessages pages like the phone: newest first, older than the cursor.
+func (p *fakeProtocol) FetchMessages(_ context.Context, convID string, count int64, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error) {
+	p.net()
+	p.phone.mu.Lock()
+	defer p.phone.mu.Unlock()
+	var page []*gmproto.Message
+	for _, msg := range p.phone.messages[convID] {
+		if cursor != nil && (msg.GetMessageID() == cursor.GetLastItemID() ||
+			time.UnixMicro(msg.GetTimestamp()).UnixMilli() > cursor.GetLastItemTimestamp()) {
+			continue
+		}
+		page = append(page, msg)
+	}
+	sort.Slice(page, func(i, j int) bool { return page[i].GetTimestamp() > page[j].GetTimestamp() })
+	if int64(len(page)) > count {
+		page = page[:count]
+	}
+	return &gmproto.ListMessagesResponse{Messages: page}, nil
+}
+
+// SendMessage stores the message and echoes it as the phone does: complete,
+// then delivered, carrying the tmp ID.
+func (p *fakeProtocol) SendMessage(_ context.Context, req *gmproto.SendMessageRequest) (*gmproto.SendMessageResponse, error) {
+	p.net()
+	ph := p.phone
+	if ph.sendErr != nil {
+		return nil, ph.sendErr
+	}
+	if ph.sendStatus != gmproto.SendMessageResponse_SUCCESS {
+		return &gmproto.SendMessageResponse{Status: ph.sendStatus}, nil
+	}
+	ph.mu.Lock()
+	ph.sent = append(ph.sent, req)
+	text := req.GetMessagePayload().GetMessagePayloadContent().GetMessageContent().GetContent()
+	msg := ph.addMessage(req.GetConversationID(), fakeOutgoing, text,
+		gmproto.MessageStatusType_OUTGOING_COMPLETE, fakeBaseMicro+int64(ph.nextID), req.GetTmpID())
+	ph.mu.Unlock()
+	p.handler(&libgm.WrappedMessage{Message: msg})
+	delivered := &gmproto.Message{
+		MessageID: msg.GetMessageID(), ConversationID: msg.GetConversationID(), ParticipantID: fakeOutgoing,
+		Timestamp: msg.GetTimestamp(), TmpID: msg.GetTmpID(), MessageInfo: msg.GetMessageInfo(),
+		MessageStatus: &gmproto.MessageStatus{Status: gmproto.MessageStatusType_OUTGOING_DELIVERED},
+	}
+	p.handler(&libgm.WrappedMessage{Message: delivered})
+	return &gmproto.SendMessageResponse{Status: gmproto.SendMessageResponse_SUCCESS}, nil
+}
+
+func (p *fakeProtocol) Unpair(context.Context) error {
+	p.net()
+	p.phone.unpairCalls.Add(1)
+	return p.phone.unpairErr
+}
+
+func (p *fakeProtocol) MarshalSession() ([]byte, error) {
+	if data, ok := p.phone.sessionJSON.Load().(string); ok {
+		return []byte(data), nil
+	}
+	return []byte(canaryToken), nil
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits []byte
+	for ; n > 0; n /= 10 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+	}
+	return string(digits)
+}
+
+// fastTiming keeps protocol delays short so tests stay fast.
+var fastTiming = timing{
+	now:         time.Now,
+	after:       time.After,
+	qrLifetime:  20 * time.Millisecond,
+	settleDelay: 10 * time.Millisecond,
+}
+
+func newTestClient(ph *phone, opts Options) *Client {
+	return newClient(opts, ph.factory, fastTiming)
+}
+
+var errBoom = errors.New("boom")

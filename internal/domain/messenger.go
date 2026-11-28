@@ -31,13 +31,21 @@ type Messenger interface {
 	// SendText sends text (non-empty) under tmpID, which the caller made with
 	// NewTmpID (any other format: ErrInvalidArgument). MessageStatusChanged
 	// events and the MessageReceived echo carry that tmpID, and they may
-	// arrive before SendText returns.
+	// arrive before SendText returns. A Failed message may be retried under
+	// the same tmpID (the outbox keeps it for crash dedup): its statuses
+	// start again at Sending. An error wrapping a context error means the
+	// outcome is unknown (no Failed status is reported).
 	SendText(ctx context.Context, convID, tmpID, text string) error
 	// Events returns the event channel. It is the same channel on every call.
 	Events() <-chan Event
 	// SessionBlob returns the serialized session for the keychain
 	// (ErrNotPaired without one). It is a secret: never log it.
 	SessionBlob() (SessionData, error)
+	// PairedPhoneID returns a stable, non-secret ID of the paired phone
+	// (ErrNotPaired without a session). It survives token refreshes and
+	// reconnects and changes only when a different phone is paired. It is a
+	// hash, never the phone's raw identifier; still, log it only redacted.
+	PairedPhoneID() (string, error)
 	// Unpair removes this device from the phone and drops the session.
 	Unpair(ctx context.Context) error
 	// Close releases resources and closes Events. It is idempotent; other

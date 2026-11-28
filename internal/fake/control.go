@@ -12,13 +12,19 @@ import (
 // StateUnpaired also drops the session, as a fatal error or a revoke would.
 // It checks nothing: SetState(StateReady) on an unpaired fake allows queries.
 func (m *Messenger) SetState(state domain.ConnState, err error) {
+	m.SetStateWithCause(state, domain.CauseNone, err)
+}
+
+// SetStateWithCause is SetState with a failure cause (e.g. CauseNetwork to
+// show the offline banner).
+func (m *Messenger) SetStateWithCause(state domain.ConnState, cause domain.ConnCause, err error) {
 	m.mu.Lock()
 	m.state = state
 	if state == domain.StateUnpaired {
 		m.paired = false
 	}
 	m.mu.Unlock()
-	m.emit(domain.ConnStateChanged{State: state, Err: err})
+	m.emit(domain.ConnStateChanged{State: state, Cause: cause, Err: err})
 }
 
 // RefreshSession emits SessionChanged, as a token refresh does.

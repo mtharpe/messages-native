@@ -41,6 +41,12 @@ jobs:
         run: |
           scripts/release-version.sh
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            # The UI still opens on an in-memory demo backend until the Controller is wired
+            # in (#6, #9). A release built now would ship a demo that pairs with nothing.
+            if grep -rq 'preview\.New' --include='*.go' --exclude='*_test.go' internal/ui/window.go; then
+              echo "refusing to release: internal/ui/window.go still uses preview.New (#9)" >&2
+              exit 1
+            fi
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           fi
 

@@ -65,6 +65,19 @@ func (m *Messenger) Unpair(ctx context.Context) error {
 	return nil
 }
 
+// PairedPhoneID returns the fake phone's constant ID while paired.
+func (m *Messenger) PairedPhoneID() (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return "", domain.ErrClosed
+	}
+	if !m.paired {
+		return "", domain.ErrNotPaired
+	}
+	return PhoneID, nil
+}
+
 // SessionBlob returns a copy of the fake session.
 func (m *Messenger) SessionBlob() (domain.SessionData, error) {
 	m.mu.Lock()

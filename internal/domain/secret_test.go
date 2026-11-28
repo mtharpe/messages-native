@@ -39,6 +39,9 @@ func TestStateAndStatusNames(t *testing.T) {
 			t.Fatalf("state %d has no name", state)
 		}
 	}
+	if domain.CauseNetwork.String() != "Network" || domain.ConnCause(99).String() != "Unknown" {
+		t.Fatal("ConnCause names")
+	}
 	if domain.ConnState(99).String() != "Unknown" || domain.MessageStatus(99).String() != "Unknown" {
 		t.Fatal("unknown values must print Unknown")
 	}

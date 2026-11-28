@@ -20,7 +20,9 @@ const (
 	// StateActiveElsewhere: another Messages for Web session took over;
 	// Messenger.UseHere reclaims it.
 	StateActiveElsewhere
-	// StateError: an error the client cannot recover from by itself.
+	// StateError: an error the client does not recover from by itself. With
+	// CauseNetwork or CauseServer (e.g. offline at launch) the app may call
+	// Connect again later; the session is kept.
 	StateError
 )
 
