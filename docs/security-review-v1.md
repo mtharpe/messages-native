@@ -5,16 +5,17 @@ Code reviewed: GitHub `main` at `6f73d12`, plus the uncommitted working tree (th
 
 ## Verdict
 
-**NO-GO for a release tag today. GO for a first pre-release tag (`v0.1.0-pre.N`, for testers) once C1–C3 below are done.**
-No MUST requirement fails in the code. The NO-GO is about evidence, not defects: three runtime checks need a real phone or a Mac, and they have not been run yet.
+**Update 2026-11-28, `main` at `7ffe09b`, CI green (run 46202213756): GO for a first pre-release tag (`v0.1.0-pre.N`) once C2 and C4 are done. C1 and C3 are done.**
+No MUST requirement fails in the code. What remains is one runtime check that needs a real phone, and one wiring clean-up that the release guard already enforces.
 
-| # | Condition before the first tag | Owner |
+| # | Condition before the first tag | State |
 |---|---|---|
-| C1 | Commit the uncommitted #13 hold fix (`drain.go`, `drain_test.go`, `domain/message.go`), with `go mod tidy` run (see L4), and have CI green on that commit. | go-core-engineer, release-engineer |
-| C2 | One live run on Linux with a throwaway phone (the live-test conditions agreed for #5). Checks: (a) `strace -f -e trace=connect` shows no connection before the Connect click; (b) after pairing, sync and quit, the config and cache directories hold only `cache.db` (and the lock); (c) `grep -a` for a test message body in `cache.db` finds nothing; (d) logout removes both keychain entries (`secret-tool search service dev.messagesnative.app` is empty). | user + QA |
-| C3 | macOS: one pair/quit/relaunch on a Mac (keychain round trip, R-KC-7/F2). If no Mac is available, ship the `.dmg` marked experimental in the release notes. | user |
+| C1 | The #13 hold fix and StatusUnconfirmed (app, domain and UI together) committed with `go mod tidy`, and CI green. | **DONE**: `7ffe09b`; go.mod direct dependencies are correct (L4 closed). |
+| C2 | One live run on Linux with a throwaway phone (the live-test conditions agreed for #5). Checks: (a) `strace -f -e trace=connect` shows no connection before the Connect click; (b) after pairing, sync and quit, the config and cache directories hold only `cache.db` (and the lock); (c) `grep -a` for a test message body in `cache.db` finds nothing; (d) logout removes both keychain entries (`secret-tool search service dev.messagesnative.app` is empty). | **OPEN**: needs the user and a phone (with QA). |
+| C3 | macOS keychain round trip with a real-size session (R-KC-7/F2). | **DONE**: `TestLiveKeychainRoundTrip` passes in CI on macos-15 against a real (temporary) keychain. |
+| C4 | `internal/ui/window.go` no longer calls `preview.New`. The binary already wires `ui.RunWith(ctrl)`; the release guard refuses a `v*` tag until the leftover preview entry point moves out of `window.go`. | **OPEN**: fyne-ui-engineer, enforced by `release.yml:46`. |
 
-Before a non-pre-release (public) tag, also do: the Linux keyring manual tests (GNOME Keyring locked plus prompt declined, and KeePassXC with a locked database, which must give `ErrUnavailable` and never a wipe), and L1–L3.
+Before a non-pre-release (public) tag, also do the Linux keyring manual tests (GNOME Keyring locked plus prompt declined, and KeePassXC with a locked database, which must give `ErrUnavailable` and never a wipe).
 
 ## Checks run
 
@@ -38,7 +39,7 @@ Before a non-pre-release (public) tag, also do: the Linux keyring manual tests (
 | R-KC-4 | PASS | `saveSession` on every `SessionChanged` and on Close; banners; `TestLogoutThenCloseNeverResaves`. |
 | R-KC-5 | PASS | Unpair with a timeout, then always wipe; `BannerUnpairFailed` and `BannerSessionDeleteFailed`; Log out stays available to retry. |
 | R-KC-6 | PASS | `ErrCorrupt` carries no detail; a corrupt blob is deleted and the user re-pairs. |
-| R-KC-7 | PASS (code) / C3 | A 2,900-character cap enforced on every OS, with zlib compression. The Mac round trip is pending (C3). |
+| R-KC-7 | PASS | A 2,900-character cap enforced on every OS, with zlib compression; a real-size round trip passes on macOS in CI (C3). |
 | R-KC-8 | N/A | The envelope fallback is not enabled. |
 | R-LG-1 | PASS | `Nop` by default; Info cap plus field allowlist; no `Msgf` in libgm v0.2611.0. |
 | R-LG-2 | PASS | Errors carry a class only (gmclient `wrapErr`, cache `classError`, session `storeError`); the UI shows fixed sentences. |
@@ -65,7 +66,7 @@ Before a non-pre-release (public) tag, also do: the Linux keyring manual tests (
 | R-CA-6 | PASS | F7/F10 matrix; `TestCacheUnavailableNeverWipes`, `TestCacheKeyGoneWithFileWipes`; a recovered panic means memory mode, a check, and a wipe after 3 in a row. |
 | R-CA-7 | PASS | Key, then cache, then session; `TestFatalAuthWipesInOrder`; `TestWipeRemovesWholeDirectory`; leftovers removed at startup. |
 | R-CA-8 (SHOULD) | PASS | Sealed "compaction pending" flag that survives a restart; the deleted ciphertext is gone after Maintain (test). |
-| R-CA-9 | PASS (working tree) / C1 | Pairing binding, the 24 h and future-date rule, the crash tmp-ID check with no automatic resend, Failed waits for the user. The per-conversation hold is **uncommitted** (C1). |
+| R-CA-9 | PASS | Pairing binding, the 24 h and future-date rule, the crash tmp-ID check with no automatic resend, Failed and Unconfirmed wait for the user (who confirms before resending), and the per-conversation hold. All on `main` (`7ffe09b`). |
 | R-CA-10 | PASS | Only metadata, text and the outbox are cached; media show as a placeholder. |
 | R-CA-11 (SHOULD) | PASS | The README states the leakage, swap, freed disk blocks, full-disk encryption, and the keychain limitation. |
 | R-CA-13 (SHOULD) | PASS | Length checks before slicing; `recoverCorrupt`; `TestRepeatedPanicLaunchesWipe`. |
@@ -77,7 +78,7 @@ Before a non-pre-release (public) tag, also do: the Linux keyring manual tests (
 | R-SC-2 | PASS | govulncheck in the CI `security` job and in the release `verify` job. |
 | R-SC-3 (SHOULD) | PASS | `make release` uses `-trimpath -ldflags='-s -w'`. |
 | R-SC-4 | PASS | gitleaks in CI (full history); `.gitignore` covers secrets and captures; GitHub secret scanning and push protection are on. |
-| Pre-release check | PASS | `main` wires `ui.RunWith(ctrl)` over gmclient; `-fake` is opt-in only. |
+| Pre-release check | PASS / C4 | The binary wires `ui.RunWith(ctrl)` over gmclient and `-fake` is opt-in only. The leftover `preview.New` in `window.go` is C4. |
 
 ## Repository settings and release workflows
 
@@ -91,8 +92,8 @@ Before a non-pre-release (public) tag, also do: the Linux keyring manual tests (
 | Immutable releases | enabled | OK |
 | Secret scanning and push protection | enabled | OK |
 | Branch ruleset `protect-main-history` | blocks deletion and force-push only | **L1**: no required status checks (accepted for now, see Findings) |
-| Actions SHA pinning requirement | `sha_pinning_required: false` | **L2** |
-| Dependabot security updates | disabled | **L3** (optional; govulncheck already covers Go) |
+| Actions SHA pinning requirement | `sha_pinning_required: true` | OK (L2 fixed) |
+| Dependabot alerts and security updates | enabled | OK (L3 fixed) |
 | macOS signing secrets | none set, so the `.dmg` is ad-hoc signed | OK for a pre-release; testers see the Gatekeeper warning |
 
 ## Findings
@@ -100,9 +101,9 @@ Before a non-pre-release (public) tag, also do: the Linux keyring manual tests (
 | ID | Severity × likelihood | Finding | Fix | Owner |
 |---|---|---|---|---|
 | L1 | Low × Low, **ACCEPTED FOR NOW** (chief-of-staff, 2026-11-28) | `main` does not require CI. A push that has not been through CI can land on `main` and be tagged. The release still re-runs CI (`verify`), so a broken build cannot be published, but `main` itself can go red. | Deferred: required checks would block the direct-push batches the project uses today. It does not block a pre-release tag. Revisit when the project moves to pull requests; recorded as a known gap in `docs/release.md`. | release-engineer |
-| L2 | Low × Low | GitHub does not enforce SHA pinning, so a future unpinned `uses:` would be accepted. | Turn on "Require actions to be pinned to a full-length commit SHA" (all actions are already pinned). | release-engineer |
-| L3 | Info | Dependabot security updates are off. | Optional: turn on Dependabot alerts (the Go side is covered by govulncheck). | release-engineer |
-| L4 | Low (hygiene) | In the working tree, `go.mod` marks direct dependencies (`zerolog`, `go-qrcode`, `go.mau.fi/util`, `protobuf`) as `// indirect`. It is harmless for the build, but it makes the dependency review (R-SC-1) misleading. | Run `go mod tidy` before committing C1. | go-core-engineer |
+| L2 | Low × Low, **FIXED** | GitHub does not enforce SHA pinning, so a future unpinned `uses:` would be accepted. | Turn on "Require actions to be pinned to a full-length commit SHA" (all actions are already pinned). | release-engineer |
+| L3 | Info, **FIXED** | Dependabot security updates are off. | Optional: turn on Dependabot alerts (the Go side is covered by govulncheck). | release-engineer |
+| L4 | Low (hygiene), **FIXED** (7ffe09b) | In the working tree, `go.mod` marks direct dependencies (`zerolog`, `go-qrcode`, `go.mau.fi/util`, `protobuf`) as `// indirect`. It is harmless for the build, but it makes the dependency review (R-SC-1) misleading. | Run `go mod tidy` before committing C1. | go-core-engineer |
 | A1 | Accepted (F1/F11) | Same-user processes can read the keychain entries: on macOS through `/usr/bin/security`, in the Flatpak through the whole Secret Service. | Documented in the README. Revisit when the app is packaged and signed. | — |
 | A2 | Accepted | gmclient deletes the session on a 401/403 from polling (same as the bridge). | Watch for a transient one during C2. | protocol-engineer |
 

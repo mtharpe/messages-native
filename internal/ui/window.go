@@ -10,18 +10,8 @@ import (
 	"messages-native/internal/app/view"
 	"messages-native/internal/config"
 	"messages-native/internal/domain"
-	"messages-native/internal/ui/preview"
 	mntheme "messages-native/internal/ui/theme"
 )
-
-// Run opens the window on the fake-backed preview. TEMPORARY until the
-// Controller (#6) exists: cmd/messages-native then calls RunWith with it.
-// The preview never uses the network, the keychain or the disk.
-func Run() {
-	backend := preview.New(preview.Options{})
-	defer func() { _ = backend.Close() }()
-	RunWith(backend)
-}
 
 // Option customises RunWith.
 type Option func(*runOptions)
