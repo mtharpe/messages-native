@@ -48,7 +48,8 @@ type Backend struct {
 	listeners map[int]view.Listener
 	nextLID   int
 
-	failNextUnpair bool
+	failNextUnpair    bool
+	unconfirmNextSend bool
 
 	done chan struct{}
 	wg   sync.WaitGroup

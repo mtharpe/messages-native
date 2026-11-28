@@ -70,4 +70,9 @@ const (
 	statusTextRead    = "Delivered"
 	statusTextQueued  = "Queued, will send when connected"
 	statusTextFailed  = "Not sent"
+	statusTextUnsure  = "Not confirmed. It may already have been sent, check your phone."
+
+	resendTitle   = "Send again?"
+	resendBody    = "This message may already have been sent. Send it again?"
+	resendConfirm = "Send again"
 )

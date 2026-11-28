@@ -57,14 +57,14 @@ type shell struct {
 	run     runner
 	now     func() time.Time
 
-	root    *fyne.Container
-	center  *fyne.Container
-	banners *bannerStack
-	status  *statusBar
-	pairing *pairingView // nil unless shown; the only holder of the QR
-	main    *mainView    // nil until first shown
-	account *accountMenu
-	window  fyne.Window // parent of dialogs; nil until attach
+	root      *fyne.Container
+	center    *fyne.Container
+	banners   *bannerStack
+	status    *statusBar
+	pairing   *pairingView // nil unless shown; the only holder of the QR
+	main      *mainView    // nil until first shown
+	account   *accountMenu
+	confirmer *confirmer // danger confirmations; parented on attach
 
 	unsubscribe func()
 }
@@ -75,6 +75,7 @@ func newShell(backend view.Backend, run runner, now func() time.Time) *shell {
 	s.status = newStatusBar(backend)
 	s.center = container.NewStack()
 	s.root = container.NewBorder(s.banners.object(), s.status.object(), nil, nil, s.center)
+	s.confirmer = &confirmer{}
 	s.account = newAccountMenu(s)
 	s.unsubscribe = backend.Subscribe(func(c view.Change) {
 		s.run(func() { s.handle(c) })
@@ -88,7 +89,7 @@ func (s *shell) object() fyne.CanvasObject { return s.root }
 // attach puts the shell in a window: content, and the main menu with the
 // Account menu first.
 func (s *shell) attach(w fyne.Window, extraMenus ...*fyne.Menu) {
-	s.window = w
+	s.confirmer.window = w
 	w.SetContent(s.root)
 	menus := append([]*fyne.Menu{s.account.menu}, extraMenus...)
 	w.SetMainMenu(fyne.NewMainMenu(menus...))
@@ -141,7 +142,7 @@ func (s *shell) showMain(st view.Status) {
 		s.pairing = nil
 	}
 	if s.main == nil {
-		s.main = newMainView(s.backend, s.now)
+		s.main = newMainView(s.backend, s.now, s.confirmer.ask)
 		s.main.updateConversations(s.backend.Conversations())
 		s.center.Objects = []fyne.CanvasObject{s.main.object()}
 		s.center.Refresh()

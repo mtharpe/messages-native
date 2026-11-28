@@ -59,6 +59,7 @@ func previewMenu(b *preview.Backend) *fyne.Menu {
 		fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("Receive a message", func() { _ = b.Receive(previewConvID, "Hello from the preview") }),
 		fyne.NewMenuItem("Fail the next send", b.FailNextSend),
+		fyne.NewMenuItem("Next send unconfirmed", b.UnconfirmNextSend),
 		fyne.NewMenuItem("Fail the next unpair (offline logout)", b.FailNextUnpair),
 		fyne.NewMenuItem("Fatal auth error (signed out)", func() { go b.SignOutFatal() }),
 		fyne.NewMenuItem("Connection error", func() { go b.FailConnection() }),

@@ -67,7 +67,7 @@ func (r *messageRow) set(it threadItem, now time.Time) {
 	r.notice.Hidden = isMsg
 	r.bubble.Hidden, r.body.Hidden, r.meta.Hidden = !isMsg, !isMsg, !isMsg
 	r.sender.Hidden = !it.showSender
-	failed := isMsg && it.msg.FromMe && it.msg.Status == domain.StatusFailed
+	failed := isMsg && needsUser(it.msg)
 	r.actions.Hidden = !failed
 	switch it.kind {
 	case itemLoadOlder:
@@ -88,7 +88,10 @@ func (r *messageRow) fillMessage(it threadItem, now time.Time, failed bool) {
 	}
 	var stroke fyne.ThemeColorName
 	metaColor := fyne.ThemeColorName(mntheme.ColorNameMetaText)
-	if failed {
+	switch {
+	case failed && m.Status == domain.StatusUnconfirmed:
+		stroke, metaColor = fynetheme.ColorNameWarning, fynetheme.ColorNameWarning
+	case failed:
 		stroke, metaColor = mntheme.ColorNameBubbleFailed, fynetheme.ColorNameError
 	}
 	r.bubble.setColors(fill, stroke)
@@ -155,7 +158,7 @@ func rowHeight(it threadItem, width float32, m *bubbleMeasurer, proto *messageRo
 	}
 	h += m.size(it.msg.Text, maxBubbleWidth(width)).Height
 	h += proto.meta.MinSize().Height
-	if it.msg.FromMe && it.msg.Status == domain.StatusFailed {
+	if needsUser(it.msg) {
 		h += proto.actions.MinSize().Height
 	}
 	return h

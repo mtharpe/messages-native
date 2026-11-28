@@ -31,17 +31,17 @@ func TestLogoutAsksThenReturnsToPairing(t *testing.T) {
 		t.Fatal("Log out disabled while paired")
 	}
 	acc.logout.Action()
-	if acc.confirm == nil {
+	if acc.shell.confirmer.dialog == nil {
 		t.Fatal("logout must ask for confirmation")
 	}
-	acc.confirm.Dismiss() // the user cancels: nothing happens
+	acc.shell.confirmer.dialog.Dismiss() // the user cancels: nothing happens
 	h.queue.drain()
 	if h.shell.main == nil || !h.backend.Status().Paired {
 		t.Fatal("cancelled logout still logged out")
 	}
 
 	acc.logout.Action()
-	acc.confirm.Confirm()
+	acc.shell.confirmer.dialog.Confirm()
 	h.waitFor("the pairing screen", func() bool { return h.shell.pairing != nil && h.shell.main == nil })
 	if h.backend.pairingCalls.Load() != 0 {
 		t.Fatal("pairing started without consent after logout (R-CO-2)")
@@ -64,10 +64,10 @@ func TestClearCacheStatesQueuedLoss(t *testing.T) {
 
 	acc := h.shell.account
 	acc.clearCache.Action()
-	if acc.confirm == nil || !strings.Contains(acc.body, "2"+pendingManyText) {
-		t.Fatalf("confirmation does not state the loss: %q", acc.body)
+	if acc.shell.confirmer.dialog == nil || !strings.Contains(acc.shell.confirmer.body, "2"+pendingManyText) {
+		t.Fatalf("confirmation does not state the loss: %q", acc.shell.confirmer.body)
 	}
-	acc.confirm.Confirm()
+	acc.shell.confirmer.dialog.Confirm()
 	h.waitFor("the cache cleared", func() bool { return h.backend.PendingOutbox() == 0 })
 	if h.shell.pairing != nil {
 		t.Fatal("clearing the cache must keep the session")
@@ -85,7 +85,7 @@ func TestOfflineLogoutTellsUserToRemoveDevice(t *testing.T) {
 	h.waitReady()
 	h.backend.FailNextUnpair()
 	h.shell.account.logout.Action()
-	h.shell.account.confirm.Confirm()
+	h.shell.confirmer.dialog.Confirm()
 	h.waitFor("pairing screen with the banner", func() bool {
 		return h.shell.pairing != nil && h.backend.Status().HasBanner(view.BannerUnpairFailed)
 	})
@@ -162,14 +162,14 @@ func TestConfirmAsksAgainWhenMoreQueued(t *testing.T) {
 	h.waitFor("Reconnecting", func() bool { return h.shell.status.label.Text == statusReconnecting })
 	acc := h.shell.account
 	acc.clearCache.Action() // nothing queued yet
-	first := acc.confirm
+	first := acc.shell.confirmer.dialog
 	h.shell.main.composer.entry.SetText("late")
 	h.shell.main.composer.submit()
 	h.waitFor("queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued })
 
 	first.Confirm()
-	if acc.confirm == nil || acc.confirm == first || !strings.Contains(acc.body, pendingOneText) {
-		t.Fatalf("not asked again with the new count: %q", acc.body)
+	if acc.shell.confirmer.dialog == nil || acc.shell.confirmer.dialog == first || !strings.Contains(acc.shell.confirmer.body, pendingOneText) {
+		t.Fatalf("not asked again with the new count: %q", acc.shell.confirmer.body)
 	}
 	h.queue.drain()
 	if h.backend.PendingOutbox() != 1 {

@@ -4,8 +4,6 @@ import (
 	"strconv"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/widget"
 
 	"messages-native/internal/app/view"
 )
@@ -17,10 +15,6 @@ type accountMenu struct {
 	menu       *fyne.Menu
 	logout     *fyne.MenuItem
 	clearCache *fyne.MenuItem
-	// confirm is the dialog on screen, if any, and body its text (tests
-	// confirm through them).
-	confirm *dialog.ConfirmDialog
-	body    string
 }
 
 func newAccountMenu(s *shell) *accountMenu {
@@ -56,29 +50,18 @@ func (m *accountMenu) askClearCache() {
 // action would lose. If more were queued while the dialog was open, it asks
 // again with the new count instead of acting.
 func (m *accountMenu) ask(title, body, confirmLabel string, action func()) {
-	if m.shell.window == nil {
-		return
-	}
 	pending := m.shell.backend.PendingOutbox()
 	text := body
 	if lost := pendingText(pending); lost != "" {
 		text += "\n\n" + lost
 	}
-	d := dialog.NewConfirm(title, text, func(ok bool) {
-		m.confirm = nil
-		if !ok {
-			return
-		}
+	m.shell.confirmer.ask(title, text, confirmLabel, func() {
 		if m.shell.backend.PendingOutbox() > pending {
 			m.ask(title, body, confirmLabel, action)
 			return
 		}
 		action()
-	}, m.shell.window)
-	d.SetConfirmText(confirmLabel)
-	d.SetConfirmImportance(widget.DangerImportance)
-	m.confirm, m.body = d, text
-	d.Show()
+	})
 }
 
 // pendingText is the warning about queued messages, or "" when there are none.

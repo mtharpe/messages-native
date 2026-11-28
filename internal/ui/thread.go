@@ -21,6 +21,7 @@ const measureSample = "Ag"
 type threadView struct {
 	backend view.Backend
 	now     func() time.Time
+	confirm confirmFunc
 
 	root        *fyne.Container
 	header      *fyne.Container
@@ -40,10 +41,14 @@ type threadView struct {
 	refreshing                     bool // suppresses paging while refresh redraws
 }
 
-func newThreadView(backend view.Backend, now func() time.Time) *threadView {
+// confirmFunc asks the user to confirm a risky action (title, body, button).
+type confirmFunc func(title, body, okLabel string, onOK func())
+
+func newThreadView(backend view.Backend, now func() time.Time, confirm confirmFunc) *threadView {
 	t := &threadView{
 		backend:  backend,
 		now:      now,
+		confirm:  confirm,
 		measurer: newBubbleMeasurer(),
 	}
 	t.proto = newMessageRow(t.measurer, nil, nil)
@@ -252,8 +257,17 @@ func (t *threadView) updateRow(id widget.ListItemID, o fyne.CanvasObject) {
 	}
 }
 
-func (t *threadView) resend(m domain.Message) { t.backend.Resend(m.ConvID, m.TmpID) }
-func (t *threadView) drop(m domain.Message)   { t.backend.DeleteFailed(m.ConvID, m.TmpID) }
+// resend retries a Failed message at once. An Unconfirmed one may already
+// have reached the phone, so the user confirms the possible duplicate first.
+func (t *threadView) resend(m domain.Message) {
+	send := func() { t.backend.Resend(m.ConvID, m.TmpID) }
+	if m.Status == domain.StatusUnconfirmed {
+		t.confirm(resendTitle, resendBody, resendConfirm, send)
+		return
+	}
+	send()
+}
+func (t *threadView) drop(m domain.Message) { t.backend.DeleteFailed(m.ConvID, m.TmpID) }
 
 func firstMessageIndex(items []threadItem) int {
 	for i, it := range items {

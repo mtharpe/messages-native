@@ -55,12 +55,14 @@ func (c *Controller) drainOutbox() {
 		case item.CreatedAt.After(now) || now.Sub(item.CreatedAt) > config.OutboxMaxAge:
 			c.markFailed(item)
 			held[item.ConvID] = true
+		case item.Attempts > 0 && c.inGrace(item, now):
+			held[item.ConvID] = true // still in its grace delay: wait
 		case item.Attempts > 0:
 			if !c.resolveUnknown(item, fetched) {
 				held[item.ConvID] = true
 			}
 		case held[item.ConvID]:
-			// stays Queued behind an unsent earlier message
+			c.setStatusEverywhere(item, domain.StatusQueued) // waits behind an earlier one
 		default:
 			c.setStatusEverywhere(item, domain.StatusSending)
 			switch c.sendItem(item) {
@@ -74,10 +76,34 @@ func (c *Controller) drainOutbox() {
 	}
 }
 
-// waitsForUser reports an item whose message is Failed: only Resend sends it.
+// waitsForUser reports an item whose message is Failed or Unconfirmed: only
+// the user's Resend sends it.
 func (c *Controller) waitsForUser(item domain.OutboxItem) bool {
 	m, ok, err := c.cache().Message(item.ConvID, item.TmpID)
-	return err == nil && ok && m.Status == domain.StatusFailed
+	return err == nil && ok && (m.Status == domain.StatusFailed || m.Status == domain.StatusUnconfirmed)
+}
+
+// inGrace reports a send that timed out during this launch and is still in
+// its grace delay: the drain leaves it alone (and holds its conversation)
+// until resolveLater judges it. Items attempted in an earlier launch (a
+// crash) have no entry and are resolved at once.
+func (c *Controller) inGrace(item domain.OutboxItem, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	since, ok := c.unknownSince[item.TmpID]
+	return ok && now.Sub(since) < c.grace
+}
+
+func (c *Controller) markUnknown(tmpID string) {
+	c.mu.Lock()
+	c.unknownSince[tmpID] = c.deps.Now()
+	c.mu.Unlock()
+}
+
+func (c *Controller) clearUnknown(tmpID string) {
+	c.mu.Lock()
+	delete(c.unknownSince, tmpID)
+	c.mu.Unlock()
 }
 
 // countRetry turns an item Failed after OutboxMaxRetries refused sends.
@@ -120,7 +146,8 @@ func (c *Controller) resolveUnknown(item domain.OutboxItem, fetched map[string][
 			return true
 		}
 	}
-	c.markFailed(item)
+	c.clearUnknown(item.TmpID)
+	c.setStatusEverywhere(item, domain.StatusUnconfirmed) // may have gone out
 	return false
 }
 
@@ -151,6 +178,7 @@ func (c *Controller) inOutbox(item domain.OutboxItem) bool {
 
 // confirmSent records that the phone has the message under its real ID.
 func (c *Controller) confirmSent(item domain.OutboxItem, real domain.Message) {
+	c.clearUnknown(item.TmpID)
 	s := c.cache()
 	_ = s.ReplaceTmpID(item.ConvID, item.TmpID, real.ID)
 	_ = s.UpsertMessages(item.ConvID, []domain.Message{real})

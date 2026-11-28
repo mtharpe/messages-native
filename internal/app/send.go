@@ -80,6 +80,7 @@ func (c *Controller) sendItem(item domain.OutboxItem) sendOutcome {
 	case err == nil:
 		return sendAccepted
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		c.markUnknown(item.TmpID)
 		c.resolveLater(item)
 		return sendUnknown
 	case errors.Is(err, domain.ErrNotConnected), errors.Is(err, domain.ErrNotPaired), errors.Is(err, domain.ErrClosed):
@@ -117,6 +118,7 @@ func (c *Controller) Resend(convID, tmpID string) {
 		}
 		c.setStatusEverywhere(item, domain.StatusSending)
 		_ = c.sendItem(item)
+		c.drainOutbox() // release the items held behind it
 	})
 }
 
@@ -127,6 +129,9 @@ func (c *Controller) DeleteFailed(convID, tmpID string) {
 		_ = c.cache().DeleteMessage(convID, tmpID)
 		if c.window.Remove(convID, tmpID) {
 			c.notify(threadChanged(convID))
+		}
+		if c.isReady() {
+			c.drainOutbox() // release the items held behind it
 		}
 	})
 }

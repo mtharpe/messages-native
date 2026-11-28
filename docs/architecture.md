@@ -159,19 +159,20 @@ type Messenger interface {
     SendText(ctx context.Context, convID, tmpID, text string) error  // caller-supplied tmpID from NewTmpID()
     Events() <-chan Event                                            // MessageReceived, MessageStatus, ConversationUpdated, ConnStateChanged, SessionChanged, MessageDeleted{ConvID, MessageID}
     SessionBlob() (SessionData, error)                               // AuthData; a []byte type that prints [redacted] (R-LG-5)
+    PairedPhoneID() (string, error)                                  // stable non-secret phone ID; ErrNotPaired without a session
     Unpair(ctx context.Context) error
     Close() error
 }
 
 // internal/session
 type SecretStore interface {
-    Load() ([]byte, error)   // ErrNotFound when unpaired
-    Save(blob []byte) error
+    Load() (domain.SessionData, error)   // ErrNotFound when unpaired; SessionData prints [redacted]
+    Save(blob domain.SessionData) error
     Delete() error
 }
 type CacheKeyStore interface {     // keychain entry "cache-key", separate from the session
-    Load() ([]byte, error)         // ErrNotFound = key definitely gone (wipe trigger, §11.6)
-    LoadOrCreate() ([]byte, error) // creates 32 random bytes ONLY on ErrNotFound, after a successful keychain write
+    Load() (CacheKey, error)         // ErrNotFound = key definitely gone (wipe trigger, §11.6)
+    LoadOrCreate() (CacheKey, error) // CacheKey is a []byte type that prints [redacted]; creates 32 random bytes ONLY on ErrNotFound, after a successful keychain write
     Delete() error                 // crypto-shred
 }
 // session errors: ErrNotFound, ErrUnavailable (transient: never wipe), ErrCorrupt (R-KC-6), ErrTooLarge (R-KC-7)
@@ -181,16 +182,38 @@ type Store interface {
     UpsertConversations(convs []domain.Conversation) error
     Conversations(limit int) ([]domain.Conversation, error)            // by last activity
     UpsertMessages(convID string, msgs []domain.Message) error         // by message ID
-    Messages(convID string, before time.Time, limit int) ([]domain.Message, error) // one page, newest first
+    Messages(convID string, before *domain.MessageRef, limit int) ([]domain.Message, error) // one page, newest first; nil = newest
     ReplaceTmpID(convID, tmpID, realID string) error
     DeleteMessage(convID, msgID string) error
-    EnqueueOutbox(item domain.OutboxItem) error
+    EnqueueOutbox(item domain.OutboxItem) error   // same ID replaces in place (keeps FIFO position)
     Outbox() ([]domain.OutboxItem, error)
     RemoveOutbox(id string) error
+    BindPhone(phoneDeviceID string) error  // first call stores sealed HMAC; different phone -> ErrPhoneChanged
+    Maintain() error                       // eviction + compaction; called in background after first paint
     Wipe() error  // drop all data and delete the file (the caller shreds the key FIRST)
     Close() error
 }
+// package funcs: Open(dir, key), NewMemory(), DefaultDir(), Exists(dir), WipeDir(dir)
+// errors: ErrCorrupt (wipe), ErrCacheUnavailable (memory mode, file untouched), ErrPhoneChanged, ErrClosed
 ```
+
+Startup sequence (the Controller, #6):
+1. `cacheKeys.Load()`.
+   - `ErrUnavailable`: use `NewMemory()` with a banner, and leave the file untouched.
+   - `ErrNotFound` and `Exists(dir)`: run `WipeDir`, then `LoadOrCreate`.
+   - `ErrNotFound` alone: `LoadOrCreate`.
+   - The key's own `ErrCorrupt`: `Delete`, then `WipeDir`, then `LoadOrCreate`.
+2. `Open(dir, key)`.
+   - `ErrCorrupt`: `cacheKeys.Delete`, then `WipeDir`, then `LoadOrCreate`, then `Open`.
+   - `ErrCacheUnavailable`: use `NewMemory()` with a banner.
+3. `BindPhone(messenger.PairedPhoneID())` after the pairing succeeds and after
+   every Connect. `OutboxItem.PairingHash` = `PairedPhoneID()` as is. The phone ID
+   is `hex(SHA-256("dev.messagesnative.app/phone-id/v1\0" ‖ AuthData.Mobile.SourceID))[:32]`:
+   128 bits, set once at pairing, unchanged by token refreshes, and holding no raw
+   personal data (with Google-account pairing, SourceID can be an e-mail address).
+   A paired session with no SourceID returns `ErrSessionCorrupt`.
+   - `ErrPhoneChanged`: shred, wipe and reopen.
+
 
 **UI contract (`internal/app/view`, decided 2026-11-28):**
 - **Snapshots:** `Status()`, `Conversations()`, `Thread(convID) ThreadWindow`. They
@@ -200,12 +223,20 @@ type Store interface {
   re-reads the snapshots.
 - **Actions** (fire and forget): `StartPairing(ctx)`, called only from the
   consent screen's Connect button, plus `UseHere`, `OpenConversation`,
-  `LoadOlder`, `LoadNewer`, `Send`, `Resend`, `DeleteFailed`, `Logout` and
-  `ClearCache`.
-- **`Status{State domain.ConnState; Paired; Offline; Banners}`.** `Offline` is
-  derived by the app: it is set when `ConnStateChanged.Cause == CauseNetwork`.
-  `ConnStateChanged` carries a `Cause` (None, Network, Server, Auth) that
-  gmclient sets from the libgm error class.
+  `LoadOlder`, `LoadNewer`, `Send`, `Resend`, `DeleteFailed`, `Logout`,
+  `ClearCache` and `Reconnect` (Try again on StateError; resets the backoff).
+  Snapshot `PendingOutbox() int` (Queued, Failed and Unconfirmed items) feeds the Log out and
+  Clear cache confirmations.
+- **Signed-out notice:** after a fatal auth error the Controller goes to
+  `Unpaired` with `Cause == CauseAuth` and keeps that cause until the user clicks
+  Connect. An explicit Logout ends in `Unpaired` with `CauseNone`, so it shows no
+  notice. `BannerUnpairFailed` is cleared on the next successful pairing.
+- **`Status{State domain.ConnState; Cause domain.ConnCause; Paired; Banners}`.**
+  Banners: SessionNotSaved, SessionSaveFailed, CacheMemoryOnly, UnpairFailed
+  (R-KC-5: remove the device on the phone) and CacheKeyDeleteFailed (R-CA-7).
+  The UI shows "Offline, showing saved messages" when `Cause == CauseNetwork`
+  and the state is neither Ready nor Unpaired. gmclient sets `Cause` from the
+  libgm error class.
 - **No error text:** Status carries no error string. The UI shows one generic
   message per state (R-LG-2).
 - **Window choice:** pairing screen iff `!Paired`, otherwise the list. The
@@ -437,8 +468,11 @@ sizes, but no IDs, names, numbers or text.
   - Each item keeps its tmp ID, which prevents double sends. When an item has
     `Attempts > 0` and no outcome is known (the app crashed mid-send), the
     reconnect sync first looks for that tmp ID among the fetched messages. If it
-    is there, the item is done. If it is not, the item becomes **Failed** for a
-    manual Resend, and is never re-sent automatically.
+    is there, the item is done. If it is not, the item becomes **Unconfirmed**
+    (`domain.StatusUnconfirmed`). It behaves like Failed (Resend / Delete, never
+    sent automatically), but the UI says it "may already have been sent, check
+    your phone", and Resend asks for a confirmation first. **Failed** is kept for
+    messages that were definitely not sent (refused by the phone, or stale).
   - An item older than **24 h** is never sent automatically. It turns **Failed**
     with the actions Resend and Delete, so a stale message is never sent by
     surprise.
@@ -465,6 +499,11 @@ sizes, but no IDs, names, numbers or text.
     covers a crash right after the key was deleted.
 - **One bad record** (it fails AEAD but the key-check passes): delete that record
   only.
+- **A recovered panic inside a cache call:** this is NOT a full wipe on its own,
+  because a bug in our code must never destroy the history. The app switches to
+  memory mode for this launch (`ErrCacheUnavailable`) and sets a sealed "check
+  pending" flag. The next `Open` runs bbolt's consistency check (`tx.Check`) and
+  wipes only if that check reports errors.
 - **Every other open error** (security F10) means memory mode for this launch,
   with the file untouched and a banner. That covers a lock timeout because a
   second instance is running (bbolt is opened with an explicit

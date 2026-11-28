@@ -99,6 +99,12 @@ To do once the remote exists (user, in the repository settings):
 - An Environment named `release-macos` with deployment policy "selected tags: `v*.*.*`" and a **required reviewer**. Only tag runs attach that Environment, so a dry run on any branch never receives signing secrets and signs ad-hoc.
 - Then DevOps runs the release workflow manually (dry run) and fixes what the first real run shows (section 7).
 
+### Repository settings applied (2026-11-28)
+
+Default workflow token read-only; "require actions pinned to a full SHA" on; immutable releases on; Dependabot alerts and security updates on; tag ruleset `protect-release-tags` (v*, admin bypass); branch ruleset `protect-main-history` (no delete, no force-push); Environment `release-macos` (tag policy `v*.*.*`, required reviewer).
+
+**Known, accepted gap:** `main` does not require status checks or pull requests, because the team and the owner push directly to `main`. A red CI does not block a push. Revisit (required checks `test (ubuntu-24.04)`, `test (macos-15)`, `security`) when the project moves to a pull-request flow.
+
 ## 6. Runbook
 
 Cut a release (once the remote exists):

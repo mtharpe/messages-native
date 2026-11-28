@@ -16,14 +16,19 @@ const (
 	StatusFailed
 	// StatusQueued: composed while not Ready; waits in the outbox (ADR §11.5).
 	StatusQueued
+	// StatusUnconfirmed: the send's outcome is unknown (a crash or timeout
+	// mid-send) and the phone does not show it: it may already have been
+	// sent. Like Failed, only the user resends or deletes it (ADR §11.5).
+	StatusUnconfirmed
 )
 
 var messageStatusNames = map[MessageStatus]string{
-	StatusSending:   "Sending",
-	StatusSent:      "Sent",
-	StatusDelivered: "Delivered",
-	StatusFailed:    "Failed",
-	StatusQueued:    "Queued",
+	StatusSending:     "Sending",
+	StatusSent:        "Sent",
+	StatusDelivered:   "Delivered",
+	StatusFailed:      "Failed",
+	StatusQueued:      "Queued",
+	StatusUnconfirmed: "Unconfirmed",
 }
 
 func (s MessageStatus) String() string {

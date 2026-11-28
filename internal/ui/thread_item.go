@@ -18,6 +18,11 @@ type threadItem struct {
 	showSender bool // incoming message in a group conversation
 }
 
+// needsUser reports our message waiting for the user's Resend or Delete.
+func needsUser(m domain.Message) bool {
+	return m.FromMe && (m.Status == domain.StatusFailed || m.Status == domain.StatusUnconfirmed)
+}
+
 // key identifies a message across status changes: the phone ID once known,
 // otherwise our tmp ID.
 func (it threadItem) key() string {
@@ -63,6 +68,8 @@ func statusLine(m domain.Message, when string) string {
 		return statusTextQueued
 	case domain.StatusFailed:
 		return statusTextFailed
+	case domain.StatusUnconfirmed:
+		return statusTextUnsure
 	case domain.StatusSent:
 		return when + " · " + statusTextSent
 	case domain.StatusDelivered:

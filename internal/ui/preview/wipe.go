@@ -34,7 +34,8 @@ func (b *Backend) PendingOutbox() int {
 	n := 0
 	for _, all := range b.history {
 		for _, m := range all {
-			if m.FromMe && (m.Status == domain.StatusQueued || m.Status == domain.StatusFailed) {
+			if m.FromMe && (m.Status == domain.StatusQueued || m.Status == domain.StatusFailed ||
+				m.Status == domain.StatusUnconfirmed) {
 				n++
 			}
 		}

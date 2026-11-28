@@ -83,7 +83,7 @@ func TestScreenshots(t *testing.T) {
 				h.waitReady()
 				h.backend.FailNextUnpair()
 				h.shell.account.logout.Action()
-				h.shell.account.confirm.Confirm()
+				h.shell.confirmer.dialog.Confirm()
 				h.waitFor("banner", func() bool { return h.shell.pairing != nil && len(h.shell.banners.root.Objects) == 1 })
 			})
 			shoot(t, "8-signed-out", preview.Options{Paired: true, PairingDelay: longPairing}, func(h *harness) {
@@ -95,6 +95,13 @@ func TestScreenshots(t *testing.T) {
 				h.openFirst()
 				h.backend.FailConnection()
 				h.waitFor("error", func() bool { return !h.shell.status.retry.Hidden })
+			})
+			shoot(t, "10-unconfirmed", preview.Options{Paired: true}, func(h *harness) {
+				tv := h.openFirst()
+				h.backend.UnconfirmNextSend()
+				h.shell.main.composer.entry.SetText("Sent while the connection dropped")
+				h.shell.main.composer.submit()
+				h.waitFor("unconfirmed", func() bool { return lastMessage(tv).Status == domain.StatusUnconfirmed })
 			})
 			shoot(t, "5-active-elsewhere", preview.Options{Paired: true}, func(h *harness) {
 				h.openFirst()

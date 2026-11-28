@@ -120,3 +120,20 @@ func awaitStatus(t *testing.T, c *Client, tmpID string, status domain.MessageSta
 		return ok && changed.TmpID == tmpID && changed.Status == status
 	})
 }
+
+// A resend after an unknown-outcome send (StatusUnconfirmed in the app)
+// reports Sending again under the same tmp ID.
+func TestResendAfterUnknownOutcomeReportsSending(t *testing.T) {
+	ph := newPhone()
+	c := readyClient(t, ph)
+	tmpID := domain.NewTmpID()
+	ph.sendErr = context.DeadlineExceeded
+	_ = c.SendText(context.Background(), "conv-1", tmpID, "hello")
+	awaitStatus(t, c, tmpID, domain.StatusSending)
+	ph.sendErr = nil
+	if err := c.SendText(context.Background(), "conv-1", tmpID, "hello"); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	awaitStatus(t, c, tmpID, domain.StatusSending)
+	awaitStatus(t, c, tmpID, domain.StatusDelivered)
+}

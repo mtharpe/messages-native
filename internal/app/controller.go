@@ -30,27 +30,28 @@ type Controller struct {
 	cancel context.CancelFunc
 	work   sync.WaitGroup
 
-	mu          sync.Mutex
-	status      view.Status
-	store       cache.Store
-	cacheDir    string
-	openConv    string
-	phoneID     string // the paired phone, also each outbox item's PairingHash
-	loggingOut  bool
-	connecting  bool
-	backoff     time.Duration
-	reconnect   *time.Timer
-	listeners   map[int]view.Listener
-	nextListen  int
-	pending     map[string]bool // outbox tmp IDs, see outbox_count.go
-	closing     bool            // set under mu by Close; goWork then refuses
-	loopDone    chan struct{}   // closed when the event loop has drained Events
-	saveMu      sync.Mutex      // serialises session saves
-	draining    bool            // an outbox drain is running
-	retries     map[string]int  // refused sends per tmp ID (this launch)
-	lane        []func()        // outbox jobs in order, see lane.go
-	grace       time.Duration   // wait before resolving a timed-out send
-	laneRunning bool
+	mu           sync.Mutex
+	status       view.Status
+	store        cache.Store
+	cacheDir     string
+	openConv     string
+	phoneID      string // the paired phone, also each outbox item's PairingHash
+	loggingOut   bool
+	connecting   bool
+	backoff      time.Duration
+	reconnect    *time.Timer
+	listeners    map[int]view.Listener
+	nextListen   int
+	pending      map[string]bool      // outbox tmp IDs, see outbox_count.go
+	closing      bool                 // set under mu by Close; goWork then refuses
+	loopDone     chan struct{}        // closed when the event loop has drained Events
+	saveMu       sync.Mutex           // serialises session saves
+	draining     bool                 // an outbox drain is running
+	retries      map[string]int       // refused sends per tmp ID (this launch)
+	lane         []func()             // outbox jobs in order, see lane.go
+	grace        time.Duration        // wait before resolving a timed-out send
+	unknownSince map[string]time.Time // timed-out sends of this launch, see inGrace
+	laneRunning  bool
 }
 
 var _ view.Backend = (*Controller)(nil)
@@ -59,14 +60,15 @@ var _ view.Backend = (*Controller)(nil)
 func New(deps Deps) *Controller {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Controller{
-		deps:      deps.withDefaults(),
-		window:    store.New(),
-		ctx:       ctx,
-		cancel:    cancel,
-		listeners: map[int]view.Listener{},
-		pending:   map[string]bool{},
-		retries:   map[string]int{},
-		grace:     config.UnknownOutcomeGrace,
+		deps:         deps.withDefaults(),
+		window:       store.New(),
+		ctx:          ctx,
+		cancel:       cancel,
+		listeners:    map[int]view.Listener{},
+		pending:      map[string]bool{},
+		retries:      map[string]int{},
+		grace:        config.UnknownOutcomeGrace,
+		unknownSince: map[string]time.Time{},
 	}
 }
 

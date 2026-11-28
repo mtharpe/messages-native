@@ -270,3 +270,60 @@ func TestAvatarUsesCleanName(t *testing.T) {
 		t.Fatalf("initials = %q", row.avatar.initials)
 	}
 }
+
+func TestUnconfirmedAsksBeforeResend(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	c := h.shell.main.composer
+	h.backend.UnconfirmNextSend()
+	c.entry.SetText("did it go?")
+	c.submit()
+	h.waitFor("Unconfirmed", func() bool { return lastMessage(tv).Status == domain.StatusUnconfirmed })
+	row := renderedRowFor(h.window, tv.items[len(tv.items)-1])
+	if row == nil || row.actions.Hidden || row.meta.seg.Text != statusTextUnsure {
+		t.Fatal("Unconfirmed must show its marker with Resend and Delete")
+	}
+	if h.backend.PendingOutbox() != 1 {
+		t.Fatal("Unconfirmed must count as pending")
+	}
+
+	tv.resend(lastMessage(tv))
+	d := h.shell.confirmer.dialog
+	if d == nil || h.shell.confirmer.body != resendBody {
+		t.Fatal("Resend of an Unconfirmed message must ask first")
+	}
+	d.Dismiss()
+	h.queue.drain()
+	if lastMessage(tv).Status != domain.StatusUnconfirmed {
+		t.Fatal("cancelled Resend still sent")
+	}
+	tv.resend(lastMessage(tv))
+	h.shell.confirmer.dialog.Confirm()
+	h.waitFor("delivered after confirmed Resend", func() bool { return lastMessage(tv).Status == domain.StatusDelivered })
+}
+
+func TestFailedResendDoesNotAsk(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.backend.FailNextSend()
+	h.shell.main.composer.entry.SetText("x")
+	h.shell.main.composer.submit()
+	h.waitFor("Failed", func() bool { return lastMessage(tv).Status == domain.StatusFailed })
+	tv.resend(lastMessage(tv))
+	if h.shell.confirmer.dialog != nil {
+		t.Fatal("Resend of a Failed message must not ask")
+	}
+	h.waitFor("delivered", func() bool { return lastMessage(tv).Status == domain.StatusDelivered })
+}
+
+func TestDeleteUnconfirmed(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.backend.UnconfirmNextSend()
+	h.shell.main.composer.entry.SetText("gone")
+	h.shell.main.composer.submit()
+	h.waitFor("Unconfirmed", func() bool { return lastMessage(tv).Status == domain.StatusUnconfirmed })
+	before := messageCount(tv)
+	tv.drop(lastMessage(tv))
+	h.waitFor("removed", func() bool { return messageCount(tv) == before-1 })
+}

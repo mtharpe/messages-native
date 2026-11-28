@@ -64,6 +64,9 @@ func TestStatusLine(t *testing.T) {
 	if got := statusLine(testMsg(false, domain.StatusDelivered), "9:00"); got != "9:00" {
 		t.Errorf("incoming: %q", got)
 	}
+	if got := statusLine(testMsg(true, domain.StatusUnconfirmed), "9:00"); got != statusTextUnsure {
+		t.Errorf("unconfirmed: %q", got)
+	}
 }
 
 func testMsg(fromMe bool, status domain.MessageStatus) domain.Message {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"crypto/rand"
 	"slices"
 	"sync"
@@ -92,22 +93,42 @@ type realHarness struct {
 	*harness
 	ctrl      *app.Controller
 	secrets   *memSecrets
+	key       *memKey
+	cacheDir  string
 	messenger atomic.Pointer[fake.Messenger]
+}
+
+// realEnv is what survives a restart: keychain stand-ins and the cache dir.
+type realEnv struct {
+	secrets  *memSecrets
+	key      *memKey
+	cacheDir string
+	// wrap, when set, wraps each new Messenger (to inject behaviour).
+	wrap func(*fake.Messenger) domain.Messenger
 }
 
 func newRealHarness(t *testing.T) *realHarness {
 	t.Helper()
+	return launchReal(t, realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir()})
+}
+
+// launchReal starts a Controller and a window over env, as one app launch.
+func launchReal(t *testing.T, env realEnv) *realHarness {
+	t.Helper()
 	newThemedApp(t)
-	rh := &realHarness{secrets: &memSecrets{}}
+	rh := &realHarness{secrets: env.secrets, key: env.key, cacheDir: env.cacheDir}
 	rh.ctrl = app.New(app.Deps{
 		NewMessenger: func(s domain.SessionData) domain.Messenger {
 			m := fake.New(fake.Options{Paired: s != nil})
 			rh.messenger.Store(m)
+			if env.wrap != nil {
+				return env.wrap(m)
+			}
 			return m
 		},
-		Sessions:  rh.secrets,
-		CacheKeys: &memKey{},
-		CacheDir:  t.TempDir(),
+		Sessions:  env.secrets,
+		CacheKeys: env.key,
+		CacheDir:  env.cacheDir,
 	})
 	rh.ctrl.Start()
 	t.Cleanup(func() { _ = rh.ctrl.Close() })
@@ -119,6 +140,49 @@ func newRealHarness(t *testing.T) *realHarness {
 	t.Cleanup(s.close)
 	rh.harness = &harness{t: t, queue: q, shell: s, window: w}
 	return rh
+}
+
+// openConv selects a conversation by ID and waits for its messages.
+func (rh *realHarness) openConv(convID string) *threadView {
+	rh.t.Helper()
+	rh.waitFor("the conversation in the list", func() bool {
+		if rh.shell.main == nil {
+			return false
+		}
+		for i, c := range rh.shell.main.list.items {
+			if c.ID == convID {
+				rh.shell.main.list.list.Select(i)
+				return true
+			}
+		}
+		return false
+	})
+	tv := rh.shell.main.thread
+	rh.waitFor("thread messages", func() bool { return firstMessageIndex(tv.items) >= 0 })
+	return tv
+}
+
+// blockingSends makes SendText hang until its context ends, like a send cut
+// short by a crash. entered is closed when the first send starts.
+type blockingSends struct {
+	*fake.Messenger
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingSends) SendText(ctx context.Context, _, _, _ string) error {
+	b.once.Do(func() { close(b.entered) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func findMessage(tv *threadView, text string) (domain.Message, bool) {
+	for _, it := range tv.items {
+		if it.kind == itemMessage && it.msg.Text == text {
+			return it.msg, true
+		}
+	}
+	return domain.Message{}, false
 }
 
 func TestRealControllerPairSendLogout(t *testing.T) {
@@ -145,7 +209,7 @@ func TestRealControllerPairSendLogout(t *testing.T) {
 	})
 
 	rh.shell.account.logout.Action()
-	rh.shell.account.confirm.Confirm()
+	rh.shell.confirmer.dialog.Confirm()
 	rh.waitFor("pairing after logout", func() bool { return rh.shell.pairing != nil })
 	if rh.secrets.saved() {
 		t.Fatal("session still in the keychain after logout (R-KC-5)")
@@ -173,4 +237,59 @@ func TestRealControllerFatalAuthNoticeStays(t *testing.T) {
 	if st.HasBanner(view.BannerUnpairFailed) {
 		t.Fatal("unexpected unpair banner")
 	}
+}
+
+// A send cut short by a crash comes back Unconfirmed at the next launch
+// (ADR §11.5): marker and actions shown, a newer message held behind it,
+// and Delete releases that message.
+func TestRealControllerCrashMidSendIsUnconfirmed(t *testing.T) {
+	const convID, lost, after = "conv-1", "lost in the crash", "typed after"
+	entered := make(chan struct{})
+	env := realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir(),
+		wrap: func(m *fake.Messenger) domain.Messenger { return &blockingSends{Messenger: m, entered: entered} }}
+
+	first := launchReal(t, env)
+	first.queue.drain()
+	test.Tap(first.shell.pairing.connect)
+	first.waitFor("the session saved", first.secrets.saved)
+	first.openConv(convID)
+	first.shell.main.composer.entry.SetText(lost)
+	first.shell.main.composer.submit()
+	select {
+	case <-entered:
+	case <-time.After(waitTimeout):
+		t.Fatal("the send never started")
+	}
+	first.shell.close()
+	_ = first.ctrl.Close() // the "crash": the send's outcome is never known
+
+	env.wrap = nil
+	second := launchReal(t, env)
+	tv := second.openConv(convID)
+	second.waitFor("the lost send Unconfirmed", func() bool {
+		m, ok := findMessage(tv, lost)
+		return ok && m.Status == domain.StatusUnconfirmed
+	})
+	m, _ := findMessage(tv, lost)
+	var row *messageRow
+	second.waitFor("its row on screen", func() bool {
+		row = renderedRowFor(second.window, threadItem{kind: itemMessage, msg: m})
+		return row != nil
+	})
+	if row.actions.Hidden || row.meta.seg.Text != statusTextUnsure {
+		t.Fatal("Unconfirmed must show its marker with Resend and Delete")
+	}
+
+	second.shell.main.composer.entry.SetText(after)
+	second.shell.main.composer.submit()
+	second.waitFor("the newer message held", func() bool {
+		a, ok := findMessage(tv, after)
+		return ok && a.Status == domain.StatusQueued
+	})
+	tv.drop(m)
+	second.waitFor("the held message released and sent", func() bool {
+		_, stillThere := findMessage(tv, lost)
+		a, ok := findMessage(tv, after)
+		return !stillThere && ok && (a.Status == domain.StatusSent || a.Status == domain.StatusDelivered)
+	})
 }

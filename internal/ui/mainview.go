@@ -22,9 +22,9 @@ type mainView struct {
 	composer *composer
 }
 
-func newMainView(backend view.Backend, now func() time.Time) *mainView {
+func newMainView(backend view.Backend, now func() time.Time, confirm confirmFunc) *mainView {
 	v := &mainView{backend: backend}
-	v.thread = newThreadView(backend, now)
+	v.thread = newThreadView(backend, now, confirm)
 	v.composer = newComposer(backend)
 	v.list = newConversationList(now, v.open)
 	right := container.NewBorder(nil, v.composer.object(), nil, nil, v.thread.object())

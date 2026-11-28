@@ -153,3 +153,23 @@ the only adapter. Tests replace it with a synthetic fake phone (`fakeproto_test.
 messages with fictional data, so `messengertest.Run` runs offline under `-race` and **no capture is
 needed** (ADR §10.2). The live run (build tag `integration`, `GM_LIVE=1`, `SendTo(GM_LIVE_CONV_ID)`) is
 still to be written once a throwaway phone is available.
+
+### Live-run checklist (throwaway phone; conditions in docs/security.md decision for the live test)
+
+Run through the real app's pairing window, with an in-memory SecretStore, LibgmDebug off, never in CI, and end
+with Unpair plus a check on the phone that the device is gone.
+
+1. Pair by QR, Connect, reach Ready; `ListConversations(25)` and `FetchMessages(newest, 50)` return data.
+2. `SendText` to the test thread: Sending → Sent → Delivered, and the echo carries our tmp ID.
+3. **Tmp ID on fetched history (#13 crash recovery).** Send a message, wait 10 s, then fetch the newest page
+   (`FetchMessages(conv, nil, 50)`). Our message must carry the same `TmpID`. Source evidence says yes: the bridge
+   resolves pending sends from fetched history by `msg.TmpID` for up to 24 h (`connector/backfill.go:66,158` at
+   v0.2611.0), and gmclient copies `TmpID` from every message, live or fetched. Also check it after an app restart
+   (a new libgm client), which is the crash case. If it fails, tell go-core-engineer: resolveUnknown then needs a
+   fallback match (text + FromMe + time window).
+4. Paging: `FetchMessages(conv, RefOf(oldest), 50)` returns older messages and no overlap.
+5. Open messages.google.com in a browser: ActiveElsewhere; "Use here" returns to Ready.
+6. Phone in airplane mode: PhoneOffline, then Ready when back. Laptop offline: Reconnecting/Error with CauseNetwork.
+7. Delete a message on the phone: MessageDeleted.
+8. Leave it running past a token refresh: SessionChanged, and PairedPhoneID unchanged.
+9. Remove the device on the phone: Unpaired with CauseAuth.

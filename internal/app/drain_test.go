@@ -122,7 +122,7 @@ func TestCrashedSendResolvedByTmpID(t *testing.T) {
 	goOnline(h)
 	eventually(t, "resolved", func() bool {
 		lost, ok, _ := c.cache().Message(id, lostTmp)
-		return c.PendingOutbox() == 1 && ok && lost.Status == domain.StatusFailed
+		return c.PendingOutbox() == 1 && ok && lost.Status == domain.StatusUnconfirmed
 	})
 	if phoneHas(t, h, id, "reached the phone") != 1 || phoneHas(t, h, id, "never arrived") != 0 {
 		t.Fatal("an attempted item was re-sent automatically")
@@ -185,7 +185,7 @@ func TestTimedOutSendIsResolvedAfterGrace(t *testing.T) {
 	if st := statusOf(c, id, "timed out"); st != domain.StatusSending {
 		t.Fatalf("status %v during the grace delay, want Sending", st)
 	}
-	eventually(t, "resolved after the grace delay", func() bool { return statusOf(c, id, "timed out") == domain.StatusFailed })
+	eventually(t, "unconfirmed after the grace delay", func() bool { return statusOf(c, id, "timed out") == domain.StatusUnconfirmed })
 }
 
 // FIFO right after a reconnect (code review M1): a message typed while the
@@ -274,9 +274,14 @@ func TestFailedItemHoldsItsConversationOnly(t *testing.T) {
 	h := newHarness(t)
 	c := h.start()
 	h.pair()
-	convs := c.Conversations()
-	a, b := convs[0].ID, convs[1].ID
-	c.OpenConversation(a)
+	a := openThread(t, c) // loaded first, so the window holds a1 (no race)
+	var b string
+	for _, conv := range c.Conversations() {
+		if conv.ID != a {
+			b = conv.ID
+			break
+		}
+	}
 	goOffline(t, h)
 	c.Send(a, "a1")
 	eventually(t, "a1 queued", func() bool { return c.PendingOutbox() == 1 })
@@ -290,11 +295,85 @@ func TestFailedItemHoldsItsConversationOnly(t *testing.T) {
 	if phoneHas(t, h, a, "a2") != 0 {
 		t.Fatal("a2 overtook the Failed a1")
 	}
-	if statusOf(c, a, "a2") != domain.StatusQueued || c.PendingOutbox() != 2 {
-		t.Fatalf("a2 status %v, pending %d: want Queued and 2", statusOf(c, a, "a2"), c.PendingOutbox())
+	// b1 leaves the outbox when its confirmation event is processed, which
+	// can lag the phone having it (slow CI runners): wait, don't sample once.
+	eventually(t, "a1 and a2 still pending", func() bool { return c.PendingOutbox() == 2 })
+	if statusOf(c, a, "a2") != domain.StatusQueued {
+		t.Fatalf("a2 status %v, want Queued", statusOf(c, a, "a2"))
 	}
 	c.DeleteFailed(a, firstOutboxTmp(t, c)) // the user resolves a1
 	goOffline(t, h)
 	goOnline(h)
 	eventually(t, "a2 sent after a1 was resolved", func() bool { return phoneHas(t, h, a, "a2") == 1 })
+}
+
+// G1: a second Send during a timed-out send's grace delay must not judge it
+// early. a1 stays Sending, a2 waits behind it; after the grace a1 is
+// Unconfirmed (it may have gone out) and a2 still waits for the user.
+// Deleting a1 then releases a2 without a reconnect (H1).
+func TestGraceIsRespectedByLaterDrains(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	c.mu.Lock()
+	c.grace = 300 * time.Millisecond
+	c.mu.Unlock()
+	h.spy.failSends(context.DeadlineExceeded)
+	c.Send(id, "a1")
+	eventually(t, "a1 attempted and timed out", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.unknownSince) == 1
+	})
+	h.spy.sendHook.Store(nil)
+	c.Send(id, "a2") // triggers a drain inside a1's grace delay
+	eventually(t, "a2 held", func() bool { return statusOf(c, id, "a2") == domain.StatusQueued })
+	if st := statusOf(c, id, "a1"); st != domain.StatusSending {
+		t.Fatalf("a1 judged during its grace delay: %v", st)
+	}
+	eventually(t, "a1 unconfirmed", func() bool { return statusOf(c, id, "a1") == domain.StatusUnconfirmed })
+	if phoneHas(t, h, id, "a2") != 0 {
+		t.Fatal("a2 overtook the unconfirmed a1")
+	}
+	c.DeleteFailed(id, tmpOf(c, id, "a1"))
+	eventually(t, "a2 released without a reconnect", func() bool { return phoneHas(t, h, id, "a2") == 1 })
+}
+
+// H1: a successful Resend releases the items held behind it at once.
+func TestResendReleasesHeldItems(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	h.spy.failSends(domain.ErrSendFailed)
+	c.Send(id, "first")
+	eventually(t, "first failed", func() bool { return statusOf(c, id, "first") == domain.StatusFailed })
+	h.spy.sendHook.Store(nil)
+	c.Send(id, "second")
+	eventually(t, "second held", func() bool { return statusOf(c, id, "second") == domain.StatusQueued })
+	c.Resend(id, tmpOf(c, id, "first"))
+	eventually(t, "both sent in order, no reconnect", func() bool {
+		return phoneHas(t, h, id, "first") == 1 && phoneHas(t, h, id, "second") == 1
+	})
+	msgs, err := h.spy.Messenger.FetchMessages(context.Background(), id, nil, 200)
+	must(t, err)
+	var order []string
+	for _, m := range msgs {
+		if m.Text == "first" || m.Text == "second" {
+			order = append(order, m.Text)
+		}
+	}
+	if len(order) != 2 || order[0] != "first" {
+		t.Fatalf("phone order %v", order)
+	}
+}
+
+func tmpOf(c *Controller, convID, text string) string {
+	for _, m := range c.Thread(convID).Messages {
+		if m.Text == text {
+			return m.TmpID
+		}
+	}
+	return ""
 }

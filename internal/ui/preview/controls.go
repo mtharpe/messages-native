@@ -8,6 +8,14 @@ import (
 // SetState forces a connection state (preview menu, tests).
 func (b *Backend) SetState(state domain.ConnState) { b.fake.SetState(state, nil) }
 
+// UnconfirmNextSend makes the next send end Unconfirmed (outcome unknown).
+func (b *Backend) UnconfirmNextSend() {
+	b.mu.Lock()
+	b.unconfirmNextSend = true
+	b.mu.Unlock()
+	b.FailNextSend()
+}
+
 // FailNextUnpair makes the next Logout behave as if the phone was offline.
 func (b *Backend) FailNextUnpair() {
 	b.mu.Lock()

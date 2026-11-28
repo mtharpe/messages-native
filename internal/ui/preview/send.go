@@ -44,7 +44,7 @@ func (b *Backend) Resend(convID, tmpID string) {
 func (b *Backend) DeleteFailed(convID, tmpID string) {
 	b.mu.Lock()
 	b.removeLocked(convID, func(m domain.Message) bool {
-		return m.TmpID == tmpID && m.Status == domain.StatusFailed
+		return m.TmpID == tmpID && (m.Status == domain.StatusFailed || m.Status == domain.StatusUnconfirmed)
 	})
 	b.mu.Unlock()
 	b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID})
@@ -52,7 +52,13 @@ func (b *Backend) DeleteFailed(convID, tmpID string) {
 
 func (b *Backend) sendOne(ctx context.Context, convID, tmpID, text string) {
 	if err := b.fake.SendText(ctx, convID, tmpID, text); err != nil {
-		b.setStatusByTmp(convID, tmpID, domain.StatusFailed)
+		b.mu.Lock()
+		status := domain.StatusFailed
+		if b.unconfirmNextSend {
+			b.unconfirmNextSend, status = false, domain.StatusUnconfirmed
+		}
+		b.mu.Unlock()
+		b.setStatusByTmp(convID, tmpID, status)
 	}
 }
 

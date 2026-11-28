@@ -27,6 +27,14 @@ func newStatusTracker() *statusTracker {
 	return &statusTracker{last: map[string]domain.MessageStatus{}}
 }
 
+// forget drops what is known about key, so a later resend under the same
+// tmp ID (StatusUnconfirmed in the app) reports Sending again.
+func (s *statusTracker) forget(key string) {
+	s.mu.Lock()
+	delete(s.last, key)
+	s.mu.Unlock()
+}
+
 // advance records status for key and reports whether it is new and forward.
 func (s *statusTracker) advance(key string, status domain.MessageStatus) bool {
 	s.mu.Lock()

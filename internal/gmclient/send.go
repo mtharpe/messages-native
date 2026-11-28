@@ -35,6 +35,8 @@ func (c *Client) SendText(ctx context.Context, convID, tmpID, text string) error
 	switch {
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		// The outcome is unknown: no Failed status, the outbox checks later.
+		// Forget the tmp ID, so a resend of the Unconfirmed item starts over.
+		c.statuses.forget(tmpID)
 		return fmt.Errorf("%w: %w", domain.ErrSendFailed, err)
 	case err != nil:
 		c.emitStatus(convID, "", tmpID, domain.StatusFailed)
