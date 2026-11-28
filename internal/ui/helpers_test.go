@@ -20,6 +20,11 @@ import (
 // waitTimeout bounds every wait; nothing in these tests sleeps.
 const waitTimeout = 15 * time.Second
 
+// recheckEvery re-evaluates a wait condition even when no UI work arrives,
+// for conditions on backend state that sends no UI notification (a session
+// saved in the keychain, for instance).
+const recheckEvery = 10 * time.Millisecond
+
 // testWindowSize is the size UI tests render at.
 var testWindowSize = fyne.NewSize(960, 640)
 
@@ -61,11 +66,14 @@ func (q *uiQueue) drain() {
 	}
 }
 
-// waitFor runs queued UI work until cond holds.
+// waitFor runs queued UI work until cond holds. It wakes on new UI work, and
+// also every recheckEvery for conditions that no UI work announces.
 func (q *uiQueue) waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	timer := time.NewTimer(waitTimeout)
 	defer timer.Stop()
+	tick := time.NewTicker(recheckEvery)
+	defer tick.Stop()
 	for {
 		q.drain()
 		if cond() {
@@ -73,6 +81,7 @@ func (q *uiQueue) waitFor(t *testing.T, what string, cond func() bool) {
 		}
 		select {
 		case <-q.signal:
+		case <-tick.C:
 		case <-timer.C:
 			t.Fatalf("timed out waiting for %s", what)
 		}

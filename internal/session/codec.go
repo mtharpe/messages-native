@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/base64"
-	"errors"
 	"io"
 	"strings"
 )
@@ -39,8 +38,10 @@ func encodeBlob(blob []byte) (string, error) {
 	_, writeErr := w.Write(blob)
 	closeErr := w.Close()
 	defer clear(compressed.Bytes()) // best effort, R-PR-2
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		return "", err // writing to a bytes.Buffer does not fail in practice
+	if writeErr != nil || closeErr != nil {
+		// Cannot happen on a bytes.Buffer. Report it as transient so the
+		// caller never deletes anything because of it; kind stays a sentinel.
+		return "", ErrUnavailable
 	}
 	encoded := blobPrefix + base64.StdEncoding.EncodeToString(compressed.Bytes())
 	if len(encoded) > maxStoredLen {

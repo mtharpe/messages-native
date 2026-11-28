@@ -59,6 +59,21 @@ jobs:
       - name: Test (macOS)
         if: runner.os == 'macOS'
         run: make test
+      - name: Keychain round trip with a real-size session (macOS, R-KC-7)
+        if: runner.os == 'macOS'
+        run: |
+          keychain="$RUNNER_TEMP/test.keychain-db"
+          password="$(uuidgen)"
+          set -o pipefail
+          trap 'security delete-keychain "$keychain" || true' EXIT
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security default-keychain -s "$keychain"
+          security list-keychains -d user -s "$keychain"
+          go test -tags keychain_live -run TestLiveKeychainRoundTrip -v -count=1 ./internal/session | tee "$RUNNER_TEMP/keychain.log"
+          # An unmatched -run pattern exits 0, so insist the test really ran and passed.
+          grep -q -- '--- PASS: TestLiveKeychainRoundTrip' "$RUNNER_TEMP/keychain.log"
       - name: Release build compiles
         run: make release BINARY="$RUNNER_TEMP/messages-native"
 

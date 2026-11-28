@@ -104,6 +104,8 @@ func bannerText(b view.Banner) string {
 		return bannerUnpairFailed
 	case view.BannerCacheKeyDeleteFailed:
 		return bannerCacheKeyFailed
+	case view.BannerSessionDeleteFailed:
+		return bannerSessionDeleteFailed
 	default:
 		return ""
 	}

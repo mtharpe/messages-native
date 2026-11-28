@@ -31,6 +31,9 @@ forbid() {
 forbid "TLS verification disabled, R-TR-1" 'InsecureSkipVerify|VerifyPeerCertificate'
 forbid "keyring mock outside tests, R-KC-2" 'MockInit' --exclude='*_test.go'
 forbid "remote content rendering, R-IN-1" 'FromMarkdown|ParseMarkdown|ImageFromURI'
+# Fyne Preferences/Storage put data on disk (R-AR-1, F6): only the one file
+# that reads the allow-list config.PreferenceKeys may touch them.
+forbid "Fyne Preferences/Storage outside internal/ui/preferences.go, R-AR-1" '\.Preferences\(\)|\.Storage\(\)' --exclude='preferences.go'
 
 if [[ $status -eq 0 ]]; then
   echo "check-rules: OK"

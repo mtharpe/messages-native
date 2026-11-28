@@ -14,6 +14,9 @@ type fakeBackend struct {
 	setErr    error
 	deleteErr error
 	ops       []string
+	// raceValue, when set, is what Set stores instead of its argument: it
+	// imitates another process whose write landed last.
+	raceValue string
 }
 
 func newFakeBackend() *fakeBackend { return &fakeBackend{values: map[string]string{}} }
@@ -38,6 +41,9 @@ func (f *fakeBackend) Set(service, account, value string) error {
 	f.ops = append(f.ops, "set "+account)
 	if f.setErr != nil {
 		return f.setErr
+	}
+	if f.raceValue != "" {
+		value = f.raceValue
 	}
 	f.values[service+"/"+account] = value
 	return nil

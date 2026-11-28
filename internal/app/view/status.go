@@ -46,6 +46,11 @@ const (
 	// failed during logout or "Clear local cache"; the user is told to retry
 	// or remove the entry by hand (R-CA-7).
 	BannerCacheKeyDeleteFailed
+	// BannerSessionDeleteFailed: logout (or dropping a corrupt session) could
+	// not remove the saved session from the keychain, even after a retry. The
+	// session may come back at the next launch: the user is told to log out
+	// again or remove "dev.messagesnative.app" in their keychain app (R-KC-5).
+	BannerSessionDeleteFailed
 
 	// BannerCount is the number of banners. Keep it LAST: add new banners
 	// above it, so the UI test that every banner has text covers them.

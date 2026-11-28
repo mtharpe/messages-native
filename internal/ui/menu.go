@@ -6,6 +6,8 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
+
+	"messages-native/internal/app/view"
 )
 
 // accountMenu holds the "Log out…" and "Clear local cache…" items. Both ask
@@ -29,12 +31,16 @@ func newAccountMenu(s *shell) *accountMenu {
 	return m
 }
 
-// setPaired enables the items only while a session exists.
-func (m *accountMenu) setPaired(paired bool) {
-	if m.logout.Disabled == !paired {
+// update enables the items while a session exists. "Log out…" also stays
+// enabled while a saved session could not be deleted: logging out again is
+// the retry (R-KC-5).
+func (m *accountMenu) update(st view.Status) {
+	logoutOff := !st.Paired && !st.HasBanner(view.BannerSessionDeleteFailed)
+	clearOff := !st.Paired
+	if m.logout.Disabled == logoutOff && m.clearCache.Disabled == clearOff {
 		return
 	}
-	m.logout.Disabled, m.clearCache.Disabled = !paired, !paired
+	m.logout.Disabled, m.clearCache.Disabled = logoutOff, clearOff
 	m.menu.Refresh()
 }
 

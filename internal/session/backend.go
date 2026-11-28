@@ -35,6 +35,12 @@ func (goKeyring) Delete(service, account string) error {
 // not a definite "not found" or "too big" is ErrUnavailable: a locked keyring,
 // a declined prompt, D-Bus down or an unsupported platform must never be read
 // as "the entry is gone" (docs/security.md R-KC-3, security F7).
+//
+// Known limitation (Linux): go-keyring reads the Secret Service "login"
+// collection, else the "default" alias. With KeePassXC or KWallet, or after
+// the user changes the default collection, an entry saved elsewhere reads as
+// ErrNotFound: the app then re-pairs (a stale device stays on the phone) and
+// rebuilds the cache. #10 tests the locked-collection cases manually.
 func classify(op string, err error) error {
 	if err == nil {
 		return nil

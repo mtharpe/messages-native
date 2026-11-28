@@ -31,6 +31,10 @@ Other targets: `make build` (binary in `bin/`), `make release` (stripped, `-trim
 `make test` (`go test -race ./...`), `make vet`, `make check-rules`, `make vuln`, `make secrets`,
 and `make core` / `make test-core` for the non-UI packages only (these need no GL headers).
 
+For UI work without a phone: `go run ./cmd/messages-native -fake` runs the app on an in-memory
+fake backend (no network, no keychain, nothing kept on disk). Only one real instance runs at a
+time; a second one exits with "Messages Native is already running."
+
 ## Prerequisites
 
 Go **1.27.4** (see `.go-version`; 1.27 or newer) and a C compiler (Fyne uses cgo and OpenGL).
@@ -54,7 +58,12 @@ Supported targets: Linux amd64 (arm64 best effort), and macOS 13 or later on arm
   names, numbers or text. Logging out, or "Clear local cache", destroys the
   key first and then deletes the file. Without a keychain, nothing is cached on disk. On Linux,
   consider excluding `~/.cache` from backups. Decrypted messages in memory can still end up in
-  swap or hibernation images.
+  swap or hibernation images, and disks (SSDs in particular) can keep freed blocks of old cache
+  files. Turn on full-disk encryption (LUKS, FileVault) to cover both.
+- Known limitation: the keychain entries can be read by any program running as your user
+  without a prompt. On macOS this is because they are written through `/usr/bin/security`; on
+  Linux it is true of any unlocked keyring, and the Flatpak build can reach your whole Secret
+  Service keyring. Only run software you trust under the same user account.
 - Nothing goes on the network before you click **Connect** on the pairing screen. Traffic then
   goes through Google's servers to your phone (TLS, plus end-to-end payload encryption with the
   pairing keys). Google can see metadata such as who is talking to whom, and when.

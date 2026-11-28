@@ -1,0 +1,300 @@
+package app
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"messages-native/internal/config"
+	"messages-native/internal/domain"
+	"messages-native/internal/fake"
+)
+
+// phoneHas counts the messages with that text on the fake phone.
+func phoneHas(t *testing.T, h *harness, convID, text string) int {
+	t.Helper()
+	msgs, err := h.spy.Messenger.FetchMessages(context.Background(), convID, nil, 200)
+	if err != nil {
+		return -1 // not connected yet
+	}
+	n := 0
+	for _, m := range msgs {
+		if m.Text == text {
+			n++
+		}
+	}
+	return n
+}
+
+func goOffline(t *testing.T, h *harness) {
+	t.Helper()
+	h.spy.SetStateWithCause(domain.StateError, domain.CauseNetwork, nil)
+	eventually(t, "offline", func() bool { return h.ctrl.Status().State == domain.StateError })
+}
+
+func goOnline(h *harness) { h.spy.SetState(domain.StateReady, nil) }
+
+func statusOf(c *Controller, convID, text string) domain.MessageStatus {
+	for _, m := range c.Thread(convID).Messages {
+		if m.Text == text {
+			return m.Status
+		}
+	}
+	return -1
+}
+
+// #13: offline compose, then reconnect: sent in FIFO order, no duplicates.
+func TestOfflineQueueDrainsInOrderOnReconnect(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	convs := c.Conversations()
+	a, b := convs[0].ID, convs[1].ID
+	c.OpenConversation(a)
+	goOffline(t, h)
+	for _, s := range []struct{ conv, text string }{{a, "a1"}, {b, "b1"}, {a, "a2"}, {a, "a3"}} {
+		c.Send(s.conv, s.text)
+	}
+	eventually(t, "4 queued", func() bool { return c.PendingOutbox() == 4 })
+	goOnline(h)
+	eventually(t, "drained", func() bool { return c.PendingOutbox() == 0 })
+	msgs, err := h.spy.Messenger.FetchMessages(context.Background(), a, nil, 200)
+	must(t, err)
+	var order []string
+	for _, m := range msgs {
+		if m.FromMe && (m.Text == "a1" || m.Text == "a2" || m.Text == "a3") {
+			order = append(order, m.Text)
+		}
+	}
+	if len(order) != 3 || order[0] != "a1" || order[1] != "a2" || order[2] != "a3" {
+		t.Fatalf("phone order %v, want [a1 a2 a3]", order)
+	}
+	if phoneHas(t, h, b, "b1") != 1 {
+		t.Fatal("b1 not sent exactly once")
+	}
+}
+
+// An item older than 24 h, or queued "in the future" (clock moved back),
+// turns Failed and is never sent automatically.
+func TestStaleOrFutureItemsAreNeverAutoSent(t *testing.T) {
+	for name, shift := range map[string]time.Duration{
+		"older than 24 h":  config.OutboxMaxAge + time.Minute,
+		"clock moved back": -time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			c := h.start()
+			h.pair()
+			id := openThread(t, c)
+			goOffline(t, h)
+			c.Send(id, "stale")
+			eventually(t, "queued", func() bool { return c.PendingOutbox() == 1 })
+			h.advance(shift)
+			goOnline(h)
+			eventually(t, "failed", func() bool { return statusOf(c, id, "stale") == domain.StatusFailed })
+			if phoneHas(t, h, id, "stale") != 0 {
+				t.Fatal("a stale item was sent")
+			}
+			if c.PendingOutbox() != 1 {
+				t.Fatal("a Failed item must stay for Resend or Delete")
+			}
+		})
+	}
+}
+
+// R-CA-9: after a crash mid-send (Attempts > 0, outcome unknown) the tmp ID
+// decides: found on the phone means done, missing means Failed. Never re-sent.
+func TestCrashedSendResolvedByTmpID(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	sentTmp, lostTmp := domain.NewTmpID(), domain.NewTmpID()
+	must(t, h.spy.Messenger.SendText(context.Background(), id, sentTmp, "reached the phone"))
+	goOffline(t, h)
+	now := c.deps.Now()
+	for tmp, text := range map[string]string{sentTmp: "reached the phone", lostTmp: "never arrived"} {
+		item := domain.OutboxItem{ID: tmp, ConvID: id, Text: text, CreatedAt: now, TmpID: tmp, PairingHash: fake.PhoneID, Attempts: 1}
+		must(t, c.cache().EnqueueOutbox(item))
+		must(t, c.cache().UpsertMessages(id, []domain.Message{outgoing(item, domain.StatusSending)}))
+		c.addPending(tmp)
+	}
+	goOnline(h)
+	eventually(t, "resolved", func() bool {
+		lost, ok, _ := c.cache().Message(id, lostTmp)
+		return c.PendingOutbox() == 1 && ok && lost.Status == domain.StatusFailed
+	})
+	if phoneHas(t, h, id, "reached the phone") != 1 || phoneHas(t, h, id, "never arrived") != 0 {
+		t.Fatal("an attempted item was re-sent automatically")
+	}
+}
+
+// R-CA-9: an item queued under another pairing is dropped, never sent.
+func TestItemFromOtherPairingIsDropped(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	goOffline(t, h)
+	tmp := domain.NewTmpID()
+	item := domain.OutboxItem{ID: tmp, ConvID: id, Text: "old pairing", CreatedAt: c.deps.Now(), TmpID: tmp, PairingHash: "another-phone"}
+	must(t, c.cache().EnqueueOutbox(item))
+	c.addPending(tmp)
+	goOnline(h)
+	eventually(t, "dropped", func() bool { return c.PendingOutbox() == 0 })
+	if phoneHas(t, h, id, "old pairing") != 0 {
+		t.Fatal("an item from another pairing was sent")
+	}
+	if _, ok, _ := c.cache().Message(id, tmp); ok {
+		t.Fatal("the dropped item's message is still cached")
+	}
+}
+
+// A Failed item waits for the user across reconnects.
+func TestFailedItemWaitsForResend(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	h.spy.failSends(domain.ErrSendFailed)
+	c.Send(id, "refused")
+	eventually(t, "failed", func() bool { return statusOf(c, id, "refused") == domain.StatusFailed })
+	h.spy.sendHook.Store(nil)
+	goOffline(t, h)
+	goOnline(h)
+	eventually(t, "reconnected", func() bool { return c.Status().State == domain.StateReady })
+	time.Sleep(50 * time.Millisecond) // let a (wrong) drain run
+	if phoneHas(t, h, id, "refused") != 0 || statusOf(c, id, "refused") != domain.StatusFailed {
+		t.Fatal("a Failed item was sent without Resend")
+	}
+}
+
+// A timed-out send stays Sending through a grace delay (the phone may store
+// it late), then is resolved by its tmp ID: never stuck, never judged early.
+func TestTimedOutSendIsResolvedAfterGrace(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	c.mu.Lock()
+	c.grace = 200 * time.Millisecond
+	c.mu.Unlock()
+	h.spy.failSends(context.DeadlineExceeded)
+	c.Send(id, "timed out")
+	time.Sleep(50 * time.Millisecond)
+	if st := statusOf(c, id, "timed out"); st != domain.StatusSending {
+		t.Fatalf("status %v during the grace delay, want Sending", st)
+	}
+	eventually(t, "resolved after the grace delay", func() bool { return statusOf(c, id, "timed out") == domain.StatusFailed })
+}
+
+// FIFO right after a reconnect (code review M1): a message typed while the
+// post-Ready sync is still running goes out after the older backlog.
+func TestSendDuringSyncKeepsBacklogFirst(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	goOffline(t, h)
+	c.Send(id, "older")
+	eventually(t, "queued", func() bool { return c.PendingOutbox() == 1 })
+	gate := make(chan struct{})
+	h.spy.gate.Store(&gate) // the sync after Ready blocks on ListConversations
+	defer close(gate)
+	goOnline(h)
+	eventually(t, "ready", func() bool { return c.Status().State == domain.StateReady })
+	c.Send(id, "newer")
+	eventually(t, "both sent", func() bool { return phoneHas(t, h, id, "older") == 1 && phoneHas(t, h, id, "newer") == 1 })
+	msgs, err := h.spy.Messenger.FetchMessages(context.Background(), id, nil, 200)
+	must(t, err)
+	var order []string
+	for _, m := range msgs {
+		if m.Text == "older" || m.Text == "newer" {
+			order = append(order, m.Text)
+		}
+	}
+	if len(order) != 2 || order[0] != "older" {
+		t.Fatalf("phone order %v, want [older newer]", order)
+	}
+}
+
+// Sends refused before reaching the phone are retried on later reconnects
+// (the attempt is undone), and turn Failed after OutboxMaxRetries.
+func TestRefusedSendsRetryThenFail(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	h.spy.failSends(domain.ErrNotConnected)
+	c.Send(id, "flaky")
+	eventually(t, "queued", func() bool { return statusOf(c, id, "flaky") == domain.StatusQueued })
+	for i := range config.OutboxMaxRetries {
+		goOffline(t, h)
+		goOnline(h)
+		want := i + 1
+		eventually(t, "retry counted", func() bool {
+			tmp := firstOutboxTmp(t, c) // takes c.mu itself: read it first
+			c.mu.Lock()
+			n := c.retries[tmp]
+			c.mu.Unlock()
+			return n == want || statusOf(c, id, "flaky") == domain.StatusFailed
+		})
+	}
+	eventually(t, "failed after retries", func() bool { return statusOf(c, id, "flaky") == domain.StatusFailed })
+	items, err := c.cache().Outbox()
+	if err != nil || len(items) != 1 || items[0].Attempts != 0 {
+		t.Fatalf("outbox %+v %v: refused sends must not count as attempts", items, err)
+	}
+}
+
+func firstOutboxTmp(t *testing.T, c *Controller) string {
+	items, err := c.cache().Outbox()
+	if err != nil || len(items) == 0 {
+		return ""
+	}
+	return items[0].TmpID
+}
+
+// Reconnect prefetches the newest page of recent threads into the cache.
+func TestReadyPrefetchesRecentThreads(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	for _, conv := range c.Conversations() {
+		eventually(t, "prefetched "+conv.ID, func() bool {
+			page, err := c.cache().Messages(conv.ID, nil, 1)
+			return err == nil && len(page) == 1
+		})
+	}
+}
+
+// FIFO per conversation (security N1): behind a Failed item, the later items
+// of that conversation stay Queued; other conversations still drain.
+func TestFailedItemHoldsItsConversationOnly(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	convs := c.Conversations()
+	a, b := convs[0].ID, convs[1].ID
+	c.OpenConversation(a)
+	goOffline(t, h)
+	c.Send(a, "a1")
+	eventually(t, "a1 queued", func() bool { return c.PendingOutbox() == 1 })
+	h.advance(config.OutboxMaxAge + time.Minute) // a1 will be too old: Failed
+	c.Send(a, "a2")
+	c.Send(b, "b1")
+	eventually(t, "3 queued", func() bool { return c.PendingOutbox() == 3 })
+	goOnline(h)
+	eventually(t, "b1 sent", func() bool { return phoneHas(t, h, b, "b1") == 1 })
+	eventually(t, "a1 failed", func() bool { return statusOf(c, a, "a1") == domain.StatusFailed })
+	if phoneHas(t, h, a, "a2") != 0 {
+		t.Fatal("a2 overtook the Failed a1")
+	}
+	if statusOf(c, a, "a2") != domain.StatusQueued || c.PendingOutbox() != 2 {
+		t.Fatalf("a2 status %v, pending %d: want Queued and 2", statusOf(c, a, "a2"), c.PendingOutbox())
+	}
+	c.DeleteFailed(a, firstOutboxTmp(t, c)) // the user resolves a1
+	goOffline(t, h)
+	goOnline(h)
+	eventually(t, "a2 sent after a1 was resolved", func() bool { return phoneHas(t, h, a, "a2") == 1 })
+}

@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"messages-native/internal/config"
+	"messages-native/internal/domain"
 )
 
 // keyringSecretStore keeps the session blob in one keychain entry.
@@ -29,7 +30,7 @@ func newKeyringSecretStore(b backend) *keyringSecretStore {
 	}
 }
 
-func (s *keyringSecretStore) Load() ([]byte, error) {
+func (s *keyringSecretStore) Load() (domain.SessionData, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stored, err := s.backend.Get(s.service, s.account)
@@ -40,10 +41,10 @@ func (s *keyringSecretStore) Load() ([]byte, error) {
 	if err != nil {
 		return nil, &storeError{op: "load session", kind: err}
 	}
-	return blob, nil
+	return domain.SessionData(blob), nil
 }
 
-func (s *keyringSecretStore) Save(blob []byte) error {
+func (s *keyringSecretStore) Save(blob domain.SessionData) error {
 	encoded, err := encodeBlob(blob)
 	if err != nil {
 		return &storeError{op: "save session", kind: err}

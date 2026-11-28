@@ -1,0 +1,189 @@
+package app
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"messages-native/internal/app/view"
+	"messages-native/internal/cache"
+	"messages-native/internal/config"
+	"messages-native/internal/domain"
+	"messages-native/internal/store"
+)
+
+// Controller drives the app: it owns the connection state machine, routes
+// Messenger events into the cache and the RAM window, and implements
+// view.Backend for the UI. It never logs (R-LG-2): Status carries no error
+// text and the QR code only passes through to the pairing screen.
+//
+// Threading: Events are drained by one goroutine that only writes the cache
+// and the window; every Messenger call runs on a worker goroutine (never the
+// one draining Events, see domain.Messenger). Snapshots read the window only.
+type Controller struct {
+	deps      Deps
+	messenger domain.Messenger
+	window    *store.Window
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	work   sync.WaitGroup
+
+	mu          sync.Mutex
+	status      view.Status
+	store       cache.Store
+	cacheDir    string
+	openConv    string
+	phoneID     string // the paired phone, also each outbox item's PairingHash
+	loggingOut  bool
+	connecting  bool
+	backoff     time.Duration
+	reconnect   *time.Timer
+	listeners   map[int]view.Listener
+	nextListen  int
+	pending     map[string]bool // outbox tmp IDs, see outbox_count.go
+	closing     bool            // set under mu by Close; goWork then refuses
+	loopDone    chan struct{}   // closed when the event loop has drained Events
+	saveMu      sync.Mutex      // serialises session saves
+	draining    bool            // an outbox drain is running
+	retries     map[string]int  // refused sends per tmp ID (this launch)
+	lane        []func()        // outbox jobs in order, see lane.go
+	grace       time.Duration   // wait before resolving a timed-out send
+	laneRunning bool
+}
+
+var _ view.Backend = (*Controller)(nil)
+
+// New returns a Controller; call Start before handing it to the UI.
+func New(deps Deps) *Controller {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Controller{
+		deps:      deps.withDefaults(),
+		window:    store.New(),
+		ctx:       ctx,
+		cancel:    cancel,
+		listeners: map[int]view.Listener{},
+		pending:   map[string]bool{},
+		retries:   map[string]int{},
+		grace:     config.UnknownOutcomeGrace,
+	}
+}
+
+// Status implements view.Backend.
+func (c *Controller) Status() view.Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.status
+	s.Banners = slices.Clone(s.Banners)
+	return s
+}
+
+// Conversations implements view.Backend.
+func (c *Controller) Conversations() []domain.Conversation { return c.window.Conversations() }
+
+// Thread implements view.Backend.
+func (c *Controller) Thread(convID string) view.ThreadWindow {
+	t := c.window.Thread(convID)
+	return view.ThreadWindow{Messages: t.Messages, HasOlder: t.HasOlder, HasNewer: t.HasNewer, Loading: t.Loading}
+}
+
+// Subscribe implements view.Backend.
+func (c *Controller) Subscribe(l view.Listener) (unsubscribe func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := c.nextListen
+	c.nextListen++
+	c.listeners[id] = l
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.listeners, id)
+	}
+}
+
+// notify calls every listener outside the lock (listeners must not block).
+func (c *Controller) notify(changes ...view.Change) {
+	c.mu.Lock()
+	ls := make([]view.Listener, 0, len(c.listeners))
+	for _, l := range c.listeners {
+		ls = append(ls, l)
+	}
+	c.mu.Unlock()
+	for _, ch := range changes {
+		for _, l := range ls {
+			l(ch)
+		}
+	}
+}
+
+func threadChanged(convID string) view.Change {
+	return view.Change{Kind: view.ThreadChanged, ConvID: convID}
+}
+
+var (
+	statusChanged = view.Change{Kind: view.StatusChanged}
+	listChanged   = view.Change{Kind: view.ConversationsChanged}
+)
+
+// cache returns the current cache store (it is swapped by a wipe).
+func (c *Controller) cache() cache.Store {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.store
+}
+
+// goWork runs fn on its own goroutine, tracked for Close. Once Close has
+// started it refuses new work, so work.Add never races work.Wait.
+func (c *Controller) goWork(fn func()) {
+	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return
+	}
+	c.work.Add(1)
+	c.mu.Unlock()
+	go func() {
+		defer c.work.Done()
+		fn()
+	}()
+}
+
+// requestCtx bounds one phone request and ends with the Controller.
+func (c *Controller) requestCtx(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(c.ctx, timeout)
+}
+
+// Close stops the Controller. Order: refuse new work and cancel requests,
+// let running work finish (a logout completes), save the session one last
+// time while the Messenger is still open (a token refresh just before quit
+// is never lost, R-KC-4), then close the Messenger, which ends the event
+// loop, and finally the cache.
+func (c *Controller) Close() error {
+	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closing = true
+	c.cancel()
+	if c.reconnect != nil {
+		c.reconnect.Stop()
+	}
+	c.mu.Unlock()
+	c.work.Wait()
+	if c.messenger == nil {
+		return nil
+	}
+	if c.isPaired() {
+		c.saveSession()
+	}
+	err := c.messenger.Close() // closes Events
+	if c.loopDone != nil {
+		<-c.loopDone
+	}
+	if s := c.cache(); s != nil {
+		_ = s.Close()
+	}
+	return err
+}

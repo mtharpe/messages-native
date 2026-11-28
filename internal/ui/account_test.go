@@ -176,3 +176,15 @@ func TestConfirmAsksAgainWhenMoreQueued(t *testing.T) {
 		t.Fatal("cleared without a confirmation of the new loss")
 	}
 }
+
+func TestLogoutStaysAvailableWhenSessionDeleteFailed(t *testing.T) {
+	h := newHarness(t, preview.Options{PairingDelay: longPairing})
+	h.queue.drain()
+	h.backend.SetBanners(view.BannerSessionDeleteFailed)
+	h.waitFor("Log out enabled", func() bool { return !h.shell.account.logout.Disabled })
+	if !h.shell.account.clearCache.Disabled {
+		t.Fatal("Clear cache must stay disabled while unpaired")
+	}
+	h.backend.SetBanners()
+	h.waitFor("Log out disabled again", func() bool { return h.shell.account.logout.Disabled })
+}

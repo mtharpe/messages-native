@@ -3,7 +3,9 @@ package session
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"messages-native/internal/config"
@@ -69,7 +71,7 @@ func TestCacheKeyTransientLoadNeverCreates(t *testing.T) {
 	b.put(config.KeychainService, config.KeychainCacheKeyAccount, "v1:"+base64.StdEncoding.EncodeToString(make([]byte, CacheKeySize)))
 	b.getErr = transientErr{"org.freedesktop.DBus.Error.ServiceUnknown"}
 	s := newKeyringCacheKeyStore(b)
-	for name, call := range map[string]func() ([]byte, error){"Load": s.Load, "LoadOrCreate": s.LoadOrCreate} {
+	for name, call := range map[string]func() (CacheKey, error){"Load": s.Load, "LoadOrCreate": s.LoadOrCreate} {
 		key, err := call()
 		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) || key != nil {
 			t.Fatalf("%s: got key=%v err=%v, want ErrUnavailable only", name, key != nil, err)
@@ -129,5 +131,28 @@ func TestCacheKeyDelete(t *testing.T) {
 	b.deleteErr = transientErr{"locked"}
 	if err := s.Delete(); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("failed shred: got %v, want ErrUnavailable reported (R-CA-7)", err)
+	}
+}
+
+// Two creators racing: the key returned is the one the keychain kept.
+func TestCacheKeyCreateReturnsStoredKey(t *testing.T) {
+	winner := bytes.Repeat([]byte{7}, CacheKeySize)
+	b := newFakeBackend()
+	b.raceValue = "v1:" + base64.StdEncoding.EncodeToString(winner)
+	key, err := newKeyringCacheKeyStore(b).LoadOrCreate()
+	if err != nil || !bytes.Equal(key, winner) {
+		t.Fatalf("got %v, want the stored key", err)
+	}
+}
+
+func TestCacheKeyIsRedacted(t *testing.T) {
+	key := CacheKey(bytes.Repeat([]byte("K"), CacheKeySize))
+	for _, verb := range []string{"%v", "%+v", "%s", "%q", "%x", "%#v"} {
+		if out := fmt.Sprintf(verb, key); out != "[redacted]" {
+			t.Errorf("%s printed %q", verb, out)
+		}
+	}
+	if out, _ := json.Marshal(struct{ K CacheKey }{key}); bytes.Contains(out, []byte("KKKK")) {
+		t.Errorf("json leaked the key: %s", out)
 	}
 }

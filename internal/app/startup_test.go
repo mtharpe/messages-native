@@ -1,0 +1,170 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"messages-native/internal/app/view"
+	"messages-native/internal/cache"
+	"messages-native/internal/config"
+	"messages-native/internal/domain"
+	"messages-native/internal/fake"
+	"messages-native/internal/session"
+)
+
+// R-CO-1: unpaired, nothing touches the network until StartPairing.
+func TestUnpairedStartTouchesNoNetwork(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	st := c.Status()
+	if st.Paired || st.State != domain.StateUnpaired {
+		t.Fatalf("status %+v, want unpaired", st)
+	}
+	h.stop()
+	if n := h.spy.connects.Load() + h.spy.pairings.Load() + h.spy.lists.Load(); n != 0 {
+		t.Fatalf("%d network calls before consent", n)
+	}
+}
+
+func TestPairingSavesSessionBindsPhoneAndSyncs(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	if !c.Status().Paired {
+		t.Fatal("not paired after success")
+	}
+	eventually(t, "session saved", func() bool { return len(h.secrets.saved()) > 0 })
+	c.mu.Lock()
+	phone := c.phoneID
+	c.mu.Unlock()
+	if phone != fake.PhoneID {
+		t.Fatalf("phone %q, want the fake's", phone)
+	}
+	if err := c.cache().BindPhone("another-phone"); !errors.Is(err, cache.ErrPhoneChanged) {
+		t.Fatalf("cache not bound to the paired phone: %v", err)
+	}
+}
+
+// ADR §11.7: a restart paints the cached list from Start, before any network,
+// and auto-connects with the saved session (R-CO-2).
+func TestRestartPaintsCachedListBeforeNetwork(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.pair()
+	want := len(h.ctrl.Conversations())
+	h.stop()
+
+	block := make(chan struct{})
+	h.newSpy = func(paired bool) *spyMessenger {
+		return &spyMessenger{Messenger: fake.New(fake.Options{Paired: paired}), blockList: block}
+	}
+	c := h.start()
+	defer close(block)
+	if st := c.Status(); !st.Paired {
+		t.Fatal("restored session not paired on the first read")
+	}
+	if got := len(c.Conversations()); got != want || want == 0 {
+		t.Fatalf("first read shows %d conversations, want the %d cached", got, want)
+	}
+	eventually(t, "auto-connect", func() bool { return h.spy.connects.Load() == 1 })
+}
+
+func TestSessionErrorsAtStartup(t *testing.T) {
+	t.Run("unavailable: banner, nothing deleted", func(t *testing.T) {
+		h := newHarness(t)
+		h.secrets.loadErr = session.ErrUnavailable
+		c := h.start()
+		if st := c.Status(); st.Paired || !st.HasBanner(view.BannerSessionNotSaved) {
+			t.Fatalf("status %+v", st)
+		}
+		if _, deletes := h.secrets.counts(); deletes != 0 {
+			t.Fatal("session deleted on a transient keyring error (R-KC-3)")
+		}
+	})
+	t.Run("corrupt: deleted, re-pair", func(t *testing.T) {
+		h := newHarness(t)
+		h.secrets.loadErr = session.ErrCorrupt
+		c := h.start()
+		if _, deletes := h.secrets.counts(); deletes != 1 || c.Status().Paired {
+			t.Fatalf("corrupt session: %d deletes, paired=%v", deletes, c.Status().Paired)
+		}
+	})
+}
+
+// seedCache leaves a paired run's cache.db behind and returns its bytes.
+func seedCache(t *testing.T, h *harness) []byte {
+	t.Helper()
+	h.start()
+	h.pair()
+	h.stop()
+	raw, err := os.ReadFile(filepath.Join(h.dir, config.CacheFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// F7: a locked keyring never wipes the history.
+func TestCacheKeyUnavailableIsMemoryModeAndKeepsFile(t *testing.T) {
+	h := newHarness(t)
+	before := seedCache(t, h)
+	h.keys.loadErr = session.ErrUnavailable
+	c := h.start()
+	if !c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("no memory-mode banner")
+	}
+	h.stop()
+	after, err := os.ReadFile(filepath.Join(h.dir, config.CacheFileName))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("cache.db changed or vanished under a locked keyring (%v)", err)
+	}
+	if h.keys.deletes != 0 {
+		t.Fatal("cache key deleted on a transient keyring error")
+	}
+}
+
+func TestCacheKeyGoneWithFileWipes(t *testing.T) {
+	h := newHarness(t)
+	seedCache(t, h)
+	h.keys.key = nil // the key is definitely gone
+	h.secrets.blob = nil
+	c := h.start()
+	if c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("memory mode after a definite key loss; want a fresh cache")
+	}
+	if n := len(c.Conversations()); n != 0 {
+		t.Fatalf("%d conversations survived the wipe", n)
+	}
+}
+
+func TestCorruptCacheIsShreddedAndRebuilt(t *testing.T) {
+	h := newHarness(t)
+	seedCache(t, h)
+	h.openErrs = []error{cache.ErrCorrupt}
+	c := h.start()
+	if c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("memory mode after corruption; want a fresh cache")
+	}
+	if ops := h.log.list(); len(ops) == 0 || ops[len(ops)-1] != "cacheKey.Delete" {
+		t.Fatalf("ops %v, want the key shredded", ops)
+	}
+}
+
+// F10: a second instance or a full disk never wipes.
+func TestCacheUnavailableNeverWipes(t *testing.T) {
+	h := newHarness(t)
+	before := seedCache(t, h)
+	h.openErrs = []error{cache.ErrCacheUnavailable}
+	c := h.start()
+	if !c.Status().HasBanner(view.BannerCacheMemoryOnly) || h.keys.deletes != 0 {
+		t.Fatalf("banner=%v key deletes=%d", c.Status().HasBanner(view.BannerCacheMemoryOnly), h.keys.deletes)
+	}
+	h.stop()
+	after, _ := os.ReadFile(filepath.Join(h.dir, config.CacheFileName))
+	if !bytes.Equal(before, after) {
+		t.Fatal("cache.db changed although the cache was only unavailable")
+	}
+}

@@ -122,7 +122,7 @@ func (s *shell) refreshStatus() {
 	st := s.backend.Status()
 	s.banners.update(st)
 	s.status.update(st)
-	s.account.setPaired(st.Paired)
+	s.account.update(st)
 	if st.Paired {
 		s.showMain(st)
 		return
