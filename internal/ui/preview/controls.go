@@ -1,27 +1,41 @@
 package preview
 
 import (
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
-	"messages-native/internal/ui/port"
 )
 
 // SetState forces a connection state (preview menu, tests).
 func (b *Backend) SetState(state domain.ConnState) { b.fake.SetState(state, nil) }
 
-// SetOffline toggles the "network unreachable" flag.
-func (b *Backend) SetOffline(offline bool) {
+// FailNextUnpair makes the next Logout behave as if the phone was offline.
+func (b *Backend) FailNextUnpair() {
 	b.mu.Lock()
-	b.status.Offline = offline
+	b.failNextUnpair = true
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.StatusChanged})
+}
+
+// SignOutFatal simulates a fatal auth error: wipe and Unpaired, cause Auth.
+func (b *Backend) SignOutFatal() {
+	b.fake.SetStateWithCause(domain.StateUnpaired, domain.CauseAuth, nil)
+}
+
+// FailConnection puts the client in StateError (server cause).
+func (b *Backend) FailConnection() {
+	b.fake.SetStateWithCause(domain.StateError, domain.CauseServer, nil)
+}
+
+// GoOffline reports a network failure while reconnecting.
+func (b *Backend) GoOffline() {
+	b.fake.SetStateWithCause(domain.StateReconnecting, domain.CauseNetwork, nil)
 }
 
 // SetBanners replaces the active banners.
-func (b *Backend) SetBanners(banners ...port.Banner) {
+func (b *Backend) SetBanners(banners ...view.Banner) {
 	b.mu.Lock()
-	b.status.Banners = append([]port.Banner(nil), banners...)
+	b.status.Banners = append([]view.Banner(nil), banners...)
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.StatusChanged})
+	b.notify(view.Change{Kind: view.StatusChanged})
 }
 
 // Receive makes the fake deliver an incoming message.

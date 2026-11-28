@@ -1,4 +1,4 @@
-package port
+package view
 
 import "messages-native/internal/domain"
 
@@ -6,11 +6,13 @@ import "messages-native/internal/domain"
 type Status struct {
 	State domain.ConnState
 	// Paired is true when a session exists (restored from the keychain or
-	// just paired). Composing is allowed only while paired.
+	// just paired). The window shows the pairing screen iff !Paired, and
+	// composing is allowed only while paired. The Controller's Start() sets
+	// it before the UI's first read.
 	Paired bool
-	// Offline is true when the network is unreachable: with StateConnecting
-	// or StateReconnecting the bar reads "Offline, showing saved messages".
-	Offline bool
+	// Cause classifies a degraded state; CauseNetwork means offline, and the
+	// bar reads "Offline, showing saved messages".
+	Cause   domain.ConnCause
 	Banners []Banner
 }
 
@@ -37,4 +39,15 @@ const (
 	// BannerCacheMemoryOnly: no keyring or the cache could not open, messages
 	// are not saved on disk (R-CA-5, ADR §11.6).
 	BannerCacheMemoryOnly
+	// BannerUnpairFailed: logout wiped this computer but could not reach the
+	// phone; the user must remove the device on the phone (R-KC-5).
+	BannerUnpairFailed
+	// BannerCacheKeyDeleteFailed: shredding the cache key in the keychain
+	// failed during logout or "Clear local cache"; the user is told to retry
+	// or remove the entry by hand (R-CA-7).
+	BannerCacheKeyDeleteFailed
+
+	// BannerCount is the number of banners. Keep it LAST: add new banners
+	// above it, so the UI test that every banner has text covers them.
+	BannerCount
 )

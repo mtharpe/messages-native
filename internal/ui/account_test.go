@@ -1,0 +1,178 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	"fyne.io/fyne/v2/test"
+
+	"messages-native/internal/app/view"
+	"messages-native/internal/domain"
+	"messages-native/internal/ui/preview"
+)
+
+func TestAccountMenuDisabledWhileUnpaired(t *testing.T) {
+	h := newHarness(t, preview.Options{PairingDelay: longPairing})
+	h.queue.drain()
+	if !h.shell.account.logout.Disabled || !h.shell.account.clearCache.Disabled {
+		t.Fatal("Log out / Clear cache enabled while unpaired")
+	}
+	menu := h.window.MainMenu()
+	if menu == nil || menu.Items[0] != h.shell.account.menu {
+		t.Fatal("the Account menu is not the first menu of the window")
+	}
+}
+
+func TestLogoutAsksThenReturnsToPairing(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	h.waitReady()
+	acc := h.shell.account
+	if acc.logout.Disabled {
+		t.Fatal("Log out disabled while paired")
+	}
+	acc.logout.Action()
+	if acc.confirm == nil {
+		t.Fatal("logout must ask for confirmation")
+	}
+	acc.confirm.Dismiss() // the user cancels: nothing happens
+	h.queue.drain()
+	if h.shell.main == nil || !h.backend.Status().Paired {
+		t.Fatal("cancelled logout still logged out")
+	}
+
+	acc.logout.Action()
+	acc.confirm.Confirm()
+	h.waitFor("the pairing screen", func() bool { return h.shell.pairing != nil && h.shell.main == nil })
+	if h.backend.pairingCalls.Load() != 0 {
+		t.Fatal("pairing started without consent after logout (R-CO-2)")
+	}
+	if !acc.logout.Disabled {
+		t.Fatal("Log out still enabled after logout")
+	}
+}
+
+func TestClearCacheStatesQueuedLoss(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.backend.SetState(domain.StateReconnecting)
+	h.waitFor("Reconnecting", func() bool { return h.shell.status.label.Text == statusReconnecting })
+	for _, text := range []string{"first", "second"} {
+		h.shell.main.composer.entry.SetText(text)
+		h.shell.main.composer.submit()
+	}
+	h.waitFor("two queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued && h.backend.PendingOutbox() == 2 })
+
+	acc := h.shell.account
+	acc.clearCache.Action()
+	if acc.confirm == nil || !strings.Contains(acc.body, "2"+pendingManyText) {
+		t.Fatalf("confirmation does not state the loss: %q", acc.body)
+	}
+	acc.confirm.Confirm()
+	h.waitFor("the cache cleared", func() bool { return h.backend.PendingOutbox() == 0 })
+	if h.shell.pairing != nil {
+		t.Fatal("clearing the cache must keep the session")
+	}
+}
+
+func TestPendingText(t *testing.T) {
+	if pendingText(0) != "" || pendingText(1) != pendingOneText || pendingText(3) != "3"+pendingManyText {
+		t.Fatal("wrong pending-message warning")
+	}
+}
+
+func TestOfflineLogoutTellsUserToRemoveDevice(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	h.waitReady()
+	h.backend.FailNextUnpair()
+	h.shell.account.logout.Action()
+	h.shell.account.confirm.Confirm()
+	h.waitFor("pairing screen with the banner", func() bool {
+		return h.shell.pairing != nil && h.backend.Status().HasBanner(view.BannerUnpairFailed)
+	})
+	if !containsText(visibleTexts(h.window), "Device pairing") {
+		t.Fatal("the user is not told to remove the device on the phone (R-KC-5)")
+	}
+
+	test.Tap(h.shell.pairing.connect)
+	h.waitReady()
+	if h.backend.Status().HasBanner(view.BannerUnpairFailed) {
+		t.Fatal("banner kept after pairing again")
+	}
+}
+
+func TestFatalAuthShowsRepairNotice(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true, PairingDelay: longPairing})
+	h.waitReady()
+	h.backend.SignOutFatal()
+	h.waitFor("the re-pair screen", func() bool { return h.shell.pairing != nil })
+	pv := h.shell.pairing
+	if pv.notice.Hidden || pv.notice.Text != signedOutNotice {
+		t.Fatalf("no signed-out notice: %q", pv.notice.Text)
+	}
+	if h.backend.pairingCalls.Load() != 0 {
+		t.Fatal("pairing restarted by itself after a fatal error")
+	}
+	test.Tap(pv.connect)
+	h.waitFor("the notice gone once pairing starts", func() bool { return pv.notice.Hidden })
+}
+
+func TestErrorOffersTryAgain(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	h.waitReady()
+	bar := h.shell.status
+	if !bar.retry.Hidden {
+		t.Fatal("Try again shown while Ready")
+	}
+	h.backend.FailConnection()
+	h.waitFor("the error state", func() bool { return !bar.retry.Hidden && bar.label.Text == statusError })
+	test.Tap(bar.retry)
+	h.waitFor("Ready again", func() bool { return bar.retry.Hidden && bar.label.Text == statusConnected })
+}
+
+func TestPhoneOfflineKeepsReadingAndComposing(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.backend.SetState(domain.StatePhoneOffline)
+	h.waitFor("phone offline", func() bool { return h.shell.status.label.Text == statusPhoneOffline })
+	if h.shell.main == nil || messageCount(tv) == 0 {
+		t.Fatal("the cached thread must stay readable")
+	}
+	c := h.shell.main.composer
+	if c.entry.Disabled() {
+		t.Fatal("composing must stay possible (outbox)")
+	}
+	c.entry.SetText("when you're back")
+	c.submit()
+	h.waitFor("queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued })
+}
+
+func containsText(texts []string, sub string) bool {
+	for _, s := range texts {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestConfirmAsksAgainWhenMoreQueued(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.backend.SetState(domain.StateReconnecting)
+	h.waitFor("Reconnecting", func() bool { return h.shell.status.label.Text == statusReconnecting })
+	acc := h.shell.account
+	acc.clearCache.Action() // nothing queued yet
+	first := acc.confirm
+	h.shell.main.composer.entry.SetText("late")
+	h.shell.main.composer.submit()
+	h.waitFor("queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued })
+
+	first.Confirm()
+	if acc.confirm == nil || acc.confirm == first || !strings.Contains(acc.body, pendingOneText) {
+		t.Fatalf("not asked again with the new count: %q", acc.body)
+	}
+	h.queue.drain()
+	if h.backend.PendingOutbox() != 1 {
+		t.Fatal("cleared without a confirmation of the new loss")
+	}
+}

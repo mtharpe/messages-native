@@ -1,4 +1,4 @@
-package port
+package view
 
 import (
 	"context"
@@ -19,6 +19,9 @@ type Backend interface {
 	Conversations() []domain.Conversation
 	// Thread is the in-RAM window of a conversation (empty if not opened).
 	Thread(convID string) ThreadWindow
+	// PendingOutbox counts the outbox items not yet sent (Queued or Failed):
+	// Logout and ClearCache would lose them, and the UI says so first.
+	PendingOutbox() int
 
 	// Subscribe registers l and returns a function that removes it. l may be
 	// called from any goroutine and must not block.
@@ -32,6 +35,9 @@ type Backend interface {
 	StartPairing(ctx context.Context) (<-chan domain.PairingUpdate, error)
 	// UseHere reclaims the web session after StateActiveElsewhere.
 	UseHere()
+	// Reconnect retries the connection after StateError, which the client
+	// does not recover from by itself.
+	Reconnect()
 
 	// OpenConversation loads the newest page of a thread into its window
 	// (from the cache first, then from the phone) and marks it as the open one.
@@ -50,4 +56,14 @@ type Backend interface {
 	Resend(convID, tmpID string)
 	// DeleteFailed drops a Failed message from the outbox and the window.
 	DeleteFailed(convID, tmpID string)
+
+	// Logout unpairs (best effort), then shreds the cache key, wipes the
+	// cache, deletes the session and clears memory (ADR §7). Status turns
+	// unpaired and the window returns to the pairing screen. When Unpair
+	// failed (offline), the wipe still happens and BannerUnpairFailed is set
+	// until the next successful pairing (R-KC-5).
+	Logout()
+	// ClearCache shreds the cache key and wipes the cache, keeping the
+	// session; the next sync rebuilds it (ADR §11.6).
+	ClearCache()
 }

@@ -1,4 +1,4 @@
-package port
+package view
 
 // ChangeKind says which snapshot changed.
 type ChangeKind int

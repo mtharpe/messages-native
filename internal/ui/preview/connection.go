@@ -4,8 +4,8 @@ import (
 	"context"
 	"sort"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
-	"messages-native/internal/ui/port"
 )
 
 // goConnect connects the fake and loads the list once Ready.
@@ -15,21 +15,21 @@ func (b *Backend) goConnect() {
 	})
 }
 
-// UseHere implements port.Backend.
+// UseHere implements view.Backend.
 func (b *Backend) UseHere() {
 	b.goRun(func(ctx context.Context) { _ = b.fake.UseHere(ctx) })
 }
 
 // onState applies a connection state from the fake.
-func (b *Backend) onState(state domain.ConnState) {
+func (b *Backend) onState(state domain.ConnState, cause domain.ConnCause) {
 	b.mu.Lock()
-	b.status.State = state
+	b.status.State, b.status.Cause = state, cause
 	if state == domain.StateUnpaired {
 		b.status.Paired = false
 		b.convs, b.history, b.windows = nil, map[string][]domain.Message{}, map[string]*window{}
 	}
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.StatusChanged}, port.Change{Kind: port.ConversationsChanged})
+	b.notify(view.Change{Kind: view.StatusChanged}, view.Change{Kind: view.ConversationsChanged})
 	if state == domain.StateReady {
 		b.goRun(b.syncAfterReady)
 	}
@@ -50,7 +50,7 @@ func (b *Backend) syncAfterReady(ctx context.Context) {
 		open = append(open, id)
 	}
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.ConversationsChanged})
+	b.notify(view.Change{Kind: view.ConversationsChanged})
 	for _, id := range open {
 		b.fetchNewest(ctx, id)
 	}

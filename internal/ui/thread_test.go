@@ -1,0 +1,272 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/test"
+
+	"messages-native/internal/domain"
+	"messages-native/internal/ui/preview"
+)
+
+// Paging numbers from ADR §11.7, as the preview applies them.
+const (
+	testPage      = 50
+	testWindowCap = 200
+	testHistory   = 400
+)
+
+func testConversation(id, name string, unread bool) domain.Conversation {
+	return domain.Conversation{ID: id, Name: name, Preview: "hello", Unread: unread, LastActivity: fixedNow.Add(-time.Hour)}
+}
+
+func lastMessage(tv *threadView) domain.Message {
+	for i := len(tv.items) - 1; i >= 0; i-- {
+		if tv.items[i].kind == itemMessage {
+			return tv.items[i].msg
+		}
+	}
+	return domain.Message{}
+}
+
+func messageCount(tv *threadView) int {
+	n := 0
+	for _, it := range tv.items {
+		if it.kind == itemMessage {
+			n++
+		}
+	}
+	return n
+}
+
+func TestBubblesSides(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	h.openFirst()
+	h.queue.drain()
+	var sawMine, sawTheirs bool
+	for _, row := range renderedRows(h.window) {
+		if row.item.kind != itemMessage || row.bubble.Hidden {
+			continue
+		}
+		mid := row.bubble.Position().X + row.bubble.Size().Width/2
+		half := row.root.Size().Width / 2
+		if row.item.msg.FromMe {
+			sawMine = true
+			if mid < half {
+				t.Errorf("our bubble on the left: %q", row.item.msg.Text)
+			}
+		} else {
+			sawTheirs = true
+			if mid > half {
+				t.Errorf("incoming bubble on the right: %q", row.item.msg.Text)
+			}
+		}
+	}
+	if !sawMine || !sawTheirs {
+		t.Fatalf("expected both kinds of bubble on screen (mine=%v theirs=%v)", sawMine, sawTheirs)
+	}
+}
+
+func TestSendWithEnter(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	c := h.shell.main.composer
+	if !c.send.Disabled() {
+		t.Fatal("Send enabled with an empty draft")
+	}
+	test.Type(c.entry, "hi there")
+	if c.send.Disabled() {
+		t.Fatal("Send disabled with text while paired")
+	}
+	c.entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if c.entry.Text != "" {
+		t.Fatalf("composer not cleared: %q", c.entry.Text)
+	}
+	h.waitFor("the message delivered", func() bool {
+		m := lastMessage(tv)
+		return m.Text == "hi there" && m.Status == domain.StatusDelivered
+	})
+}
+
+func TestShiftEnterAddsNewLine(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	before := messageCount(tv)
+	c := h.shell.main.composer
+	test.Type(c.entry, "line one")
+	c.entry.KeyDown(&fyne.KeyEvent{Name: desktop.KeyShiftLeft})
+	c.entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	c.entry.KeyUp(&fyne.KeyEvent{Name: desktop.KeyShiftLeft})
+	if !strings.Contains(c.entry.Text, "\n") {
+		t.Fatalf("Shift+Enter did not insert a new line: %q", c.entry.Text)
+	}
+	h.queue.drain()
+	if messageCount(tv) != before {
+		t.Fatal("Shift+Enter sent the message")
+	}
+}
+
+func TestWhitespaceIsNotSent(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	before := messageCount(tv)
+	c := h.shell.main.composer
+	test.Type(c.entry, "   ")
+	c.entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	h.queue.drain()
+	if messageCount(tv) != before || !c.send.Disabled() {
+		t.Fatal("a blank message must not be sent")
+	}
+}
+
+func TestComposerDisabledWhenUnpaired(t *testing.T) {
+	newThemedApp(t)
+	b := preview.New(preview.Options{})
+	t.Cleanup(func() { _ = b.Close() })
+	c := newComposer(b)
+	c.setConversation("conv-1")
+	c.setPaired(false)
+	if !c.entry.Disabled() || !c.send.Disabled() {
+		t.Fatal("composer must be disabled while unpaired")
+	}
+	c.setPaired(true)
+	if c.entry.Disabled() {
+		t.Fatal("composer must be enabled while paired, even offline")
+	}
+}
+
+func TestOfflineSendIsQueuedThenDelivered(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.backend.SetState(domain.StateReconnecting)
+	h.waitFor("Reconnecting", func() bool { return h.shell.status.label.Text == statusReconnecting })
+	c := h.shell.main.composer
+	if c.entry.Disabled() {
+		t.Fatal("composer disabled while offline")
+	}
+	test.Type(c.entry, "later")
+	c.submit()
+	h.waitFor("Queued", func() bool { m := lastMessage(tv); return m.Text == "later" && m.Status == domain.StatusQueued })
+	h.backend.SetState(domain.StateReady)
+	h.waitFor("delivered after reconnect", func() bool {
+		m := lastMessage(tv)
+		return m.Text == "later" && m.Status == domain.StatusDelivered
+	})
+}
+
+func TestFailedMessageResendAndDelete(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	c := h.shell.main.composer
+
+	h.backend.FailNextSend()
+	test.Type(c.entry, "oops")
+	c.submit()
+	h.waitFor("Failed", func() bool { return lastMessage(tv).Status == domain.StatusFailed })
+	row := renderedRowFor(h.window, tv.items[len(tv.items)-1])
+	if row == nil || row.actions.Hidden {
+		t.Fatal("Resend/Delete not shown on a failed message")
+	}
+	if row.meta.seg.Text != statusTextFailed {
+		t.Fatalf("status line = %q", row.meta.seg.Text)
+	}
+	tv.resend(lastMessage(tv))
+	h.waitFor("delivered after Resend", func() bool { return lastMessage(tv).Status == domain.StatusDelivered })
+
+	h.backend.FailNextSend()
+	test.Type(c.entry, "drop me")
+	c.submit()
+	h.waitFor("Failed again", func() bool { return lastMessage(tv).Status == domain.StatusFailed })
+	before := messageCount(tv)
+	tv.drop(lastMessage(tv))
+	h.waitFor("the failed message gone", func() bool { return messageCount(tv) == before-1 })
+}
+
+func TestIncomingScrollsToBottom(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true, HistoryPerConv: testHistory})
+	tv := h.openFirst()
+	if err := h.backend.Receive(tv.convID(), "newest"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("the new message", func() bool { return lastMessage(tv).Text == "newest" })
+	h.queue.drain()
+	bottom := offsetOf(tv.heights, len(tv.heights)) - tv.list.Size().Height
+	if tv.list.GetScrollOffset() < bottom-float32(len(tv.heights)) {
+		t.Fatalf("not at the bottom: offset %v, bottom %v", tv.list.GetScrollOffset(), bottom)
+	}
+}
+
+func TestPagingKeepsWindowCapped(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true, HistoryPerConv: testHistory})
+	tv := h.openFirst()
+	h.waitFor("the first page", func() bool { return messageCount(tv) == testPage })
+	if tv.items[0].kind != itemLoadOlder {
+		t.Fatal("no loading row above a long thread")
+	}
+	for range testHistory/testPage + 2 {
+		before := tv.items[firstMessageIndex(tv.items)].key()
+		if tv.items[0].kind != itemLoadOlder {
+			break
+		}
+		tv.list.ScrollToTop()
+		h.waitFor("an older page", func() bool {
+			return tv.items[firstMessageIndex(tv.items)].key() != before
+		})
+		if n := messageCount(tv); n > testWindowCap {
+			t.Fatalf("%d messages in the window, cap is %d", n, testWindowCap)
+		}
+	}
+	if tv.items[0].kind == itemLoadOlder {
+		t.Fatal("never reached the oldest message")
+	}
+	if tv.items[len(tv.items)-1].kind != itemLoadNewer {
+		t.Fatal("no loading row below after dropping the newest pages")
+	}
+	if n := len(renderedRows(h.window)); n == 0 || n > testPage {
+		t.Fatalf("%d rendered rows for %d items: the list is not virtualised", n, len(tv.items))
+	}
+}
+
+func TestBodyIsPlainText(t *testing.T) {
+	newThemedApp(t)
+	m := newBubbleMeasurer()
+	row := newMessageRow(m, func(domain.Message) {}, func(domain.Message) {})
+	body := "![pixel](https://tracker.example/p.png) **bold** <b>x</b> https://example.org"
+	row.set(threadItem{kind: itemMessage, msg: domain.Message{Text: body, Timestamp: fixedNow}}, fixedNow)
+	if row.body.Text != body {
+		t.Fatalf("body changed: %q", row.body.Text)
+	}
+}
+
+func TestThreadTextCleanedOnce(t *testing.T) {
+	items := buildItems([]domain.Message{{ID: "m", Text: "a‮b", SenderName: "x\ny"}}, false, false, true)
+	if items[0].msg.Text != "ab" || items[0].msg.SenderName != "x y" {
+		t.Fatalf("not cleaned: %+v", items[0].msg)
+	}
+}
+
+func TestShiftResetOnFocusLost(t *testing.T) {
+	newThemedApp(t)
+	sent := 0
+	e := newSubmitEntry(func() { sent++ })
+	test.NewTempWindow(t, e)
+	e.KeyDown(&fyne.KeyEvent{Name: desktop.KeyShiftLeft})
+	e.FocusLost() // Shift released while the window was unfocused
+	e.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if sent != 1 {
+		t.Fatal("Enter must send after focus loss resets Shift")
+	}
+}
+
+func TestAvatarUsesCleanName(t *testing.T) {
+	newThemedApp(t)
+	row := newConversationRow()
+	row.set(testConversation("c", "‮​Zed", false), fixedNow)
+	if row.avatar.initials != "Z" {
+		t.Fatalf("initials = %q", row.avatar.initials)
+	}
+}

@@ -1,0 +1,118 @@
+package ui
+
+import (
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	fynetheme "fyne.io/fyne/v2/theme"
+
+	"messages-native/internal/app/view"
+	"messages-native/internal/domain"
+	"messages-native/internal/ui/preview"
+	mntheme "messages-native/internal/ui/theme"
+)
+
+// screenshotDirEnv names the directory the mock screens are written to; the
+// test is skipped without it. Run: MN_SCREENSHOT_DIR=/tmp/shots go test -run Screenshots ./internal/ui
+const screenshotDirEnv = "MN_SCREENSHOT_DIR"
+
+// variantTheme forces a light or dark variant, as the system setting would.
+type variantTheme struct {
+	fyne.Theme
+	variant fyne.ThemeVariant
+}
+
+func (v variantTheme) Color(n fyne.ThemeColorName, _ fyne.ThemeVariant) color.Color {
+	return v.Theme.Color(n, v.variant)
+}
+
+func TestScreenshots(t *testing.T) {
+	dir := os.Getenv(screenshotDirEnv)
+	if dir == "" {
+		t.Skip(screenshotDirEnv + " not set")
+	}
+	variants := map[string]fyne.ThemeVariant{"light": fynetheme.VariantLight, "dark": fynetheme.VariantDark}
+	for name, variant := range variants {
+		shoot := func(t *testing.T, file string, opts preview.Options, setup func(h *harness)) {
+			h := newHarness(t, opts)
+			fyne.CurrentApp().Settings().SetTheme(variantTheme{mntheme.New(), variant})
+			setup(h)
+			h.queue.drain()
+			h.window.Content().Refresh()
+			writePNG(t, filepath.Join(dir, name+"-"+file+".png"), h.window)
+		}
+		t.Run(name, func(t *testing.T) {
+			shoot(t, "1-consent", preview.Options{PairingDelay: longPairing}, func(*harness) {})
+			shoot(t, "2-qr", preview.Options{PairingDelay: longPairing}, func(h *harness) {
+				test.Tap(h.shell.pairing.connect)
+				h.waitFor("QR", func() bool { return h.shell.pairing.qr.Image != nil })
+			})
+			shoot(t, "3-thread", preview.Options{Paired: true}, func(h *harness) {
+				tv := h.openFirst()
+				h.backend.FailNextSend()
+				h.shell.main.composer.entry.SetText("This one could not be sent")
+				h.shell.main.composer.submit()
+				h.waitFor("failed", func() bool { return lastMessage(tv).Status == domain.StatusFailed })
+				_ = h.backend.Receive("conv-2", "Unread message from Sam")
+				h.waitFor("unread", func() bool { return h.shell.main.list.items[0].ID == "conv-2" })
+				test.Type(h.shell.main.composer.entry, "Draft reply")
+			})
+			shoot(t, "4-offline-banners", preview.Options{Paired: true}, func(h *harness) {
+				tv := h.openFirst()
+				h.backend.GoOffline()
+				h.backend.SetBanners(view.BannerCacheMemoryOnly)
+				h.waitFor("offline", func() bool { return h.shell.status.label.Text == statusOffline })
+				h.shell.main.composer.entry.SetText("Queued while offline")
+				h.shell.main.composer.submit()
+				h.waitFor("queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued })
+			})
+			shoot(t, "6-clear-cache-confirm", preview.Options{Paired: true}, func(h *harness) {
+				tv := h.openFirst()
+				h.backend.GoOffline()
+				h.shell.main.composer.entry.SetText("Queued while offline")
+				h.shell.main.composer.submit()
+				h.waitFor("queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued })
+				h.shell.account.clearCache.Action()
+			})
+			shoot(t, "7-logout-offline", preview.Options{Paired: true, PairingDelay: longPairing}, func(h *harness) {
+				h.waitReady()
+				h.backend.FailNextUnpair()
+				h.shell.account.logout.Action()
+				h.shell.account.confirm.Confirm()
+				h.waitFor("banner", func() bool { return h.shell.pairing != nil && len(h.shell.banners.root.Objects) == 1 })
+			})
+			shoot(t, "8-signed-out", preview.Options{Paired: true, PairingDelay: longPairing}, func(h *harness) {
+				h.waitReady()
+				h.backend.SignOutFatal()
+				h.waitFor("notice", func() bool { return h.shell.pairing != nil && !h.shell.pairing.notice.Hidden })
+			})
+			shoot(t, "9-error", preview.Options{Paired: true}, func(h *harness) {
+				h.openFirst()
+				h.backend.FailConnection()
+				h.waitFor("error", func() bool { return !h.shell.status.retry.Hidden })
+			})
+			shoot(t, "5-active-elsewhere", preview.Options{Paired: true}, func(h *harness) {
+				h.openFirst()
+				h.backend.SetState(domain.StateActiveElsewhere)
+				h.waitFor("use here", func() bool { return !h.shell.status.useHere.Hidden })
+			})
+		})
+	}
+}
+
+func writePNG(t *testing.T, path string, w fyne.Window) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := png.Encode(f, w.Canvas().Capture()); err != nil {
+		t.Fatal(err)
+	}
+}

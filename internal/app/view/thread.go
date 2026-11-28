@@ -1,4 +1,4 @@
-package port
+package view
 
 import "messages-native/internal/domain"
 

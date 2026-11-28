@@ -1,18 +1,162 @@
 package ui
 
 import (
+	"time"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
-	"fyne.io/fyne/v2/widget"
+	"fyne.io/fyne/v2/container"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/config"
+	"messages-native/internal/domain"
+	"messages-native/internal/ui/preview"
+	mntheme "messages-native/internal/ui/theme"
 )
 
-// Run opens the main window and blocks until it is closed.
+// Run opens the window on the fake-backed preview. TEMPORARY until the
+// Controller (#6) exists: cmd/messages-native then calls RunWith with it.
+// The preview never uses the network, the keychain or the disk.
 func Run() {
+	backend := preview.New(preview.Options{})
+	defer func() { _ = backend.Close() }()
+	RunWith(backend)
+}
+
+// Option customises RunWith.
+type Option func(*runOptions)
+
+type runOptions struct{ extraMenus []*fyne.Menu }
+
+// WithExtraMenus adds menus after the Account menu (the preview tool uses it).
+func WithExtraMenus(menus ...*fyne.Menu) Option {
+	return func(o *runOptions) { o.extraMenus = append(o.extraMenus, menus...) }
+}
+
+// RunWith opens the main window over backend and blocks until it closes.
+func RunWith(backend view.Backend, opts ...Option) {
+	var o runOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	fyneApp := app.NewWithID(config.AppID)
+	fyneApp.Settings().SetTheme(mntheme.New())
 	window := fyneApp.NewWindow(config.WindowTitle)
 	window.Resize(fyne.NewSize(config.WindowWidth, config.WindowHeight))
-	window.SetContent(widget.NewLabel("Messages Native"))
+	s := newShell(backend, fyneRunner, time.Now)
+	s.attach(window, o.extraMenus...)
+	window.SetOnClosed(s.close)
 	window.ShowAndRun()
+}
+
+// shell switches the window content by state: the pairing screen iff
+// unpaired, otherwise the two-pane view, which opens straight on the cached
+// list (no spinner). Banners sit on top in both.
+type shell struct {
+	backend view.Backend
+	run     runner
+	now     func() time.Time
+
+	root    *fyne.Container
+	center  *fyne.Container
+	banners *bannerStack
+	status  *statusBar
+	pairing *pairingView // nil unless shown; the only holder of the QR
+	main    *mainView    // nil until first shown
+	account *accountMenu
+	window  fyne.Window // parent of dialogs; nil until attach
+
+	unsubscribe func()
+}
+
+func newShell(backend view.Backend, run runner, now func() time.Time) *shell {
+	s := &shell{backend: backend, run: run, now: now}
+	s.banners = newBannerStack()
+	s.status = newStatusBar(backend)
+	s.center = container.NewStack()
+	s.root = container.NewBorder(s.banners.object(), s.status.object(), nil, nil, s.center)
+	s.account = newAccountMenu(s)
+	s.unsubscribe = backend.Subscribe(func(c view.Change) {
+		s.run(func() { s.handle(c) })
+	})
+	s.refreshStatus()
+	return s
+}
+
+func (s *shell) object() fyne.CanvasObject { return s.root }
+
+// attach puts the shell in a window: content, and the main menu with the
+// Account menu first.
+func (s *shell) attach(w fyne.Window, extraMenus ...*fyne.Menu) {
+	s.window = w
+	w.SetContent(s.root)
+	menus := append([]*fyne.Menu{s.account.menu}, extraMenus...)
+	w.SetMainMenu(fyne.NewMainMenu(menus...))
+}
+
+// close runs when the window closes: stop listening and drop any QR.
+func (s *shell) close() {
+	s.unsubscribe()
+	if s.pairing != nil {
+		s.pairing.Close()
+	}
+}
+
+// handle applies one change on the UI goroutine.
+func (s *shell) handle(c view.Change) {
+	switch c.Kind {
+	case view.StatusChanged:
+		s.refreshStatus()
+	case view.ConversationsChanged:
+		if s.main != nil {
+			s.main.updateConversations(s.backend.Conversations())
+		}
+	case view.ThreadChanged:
+		if s.main != nil {
+			s.main.threadChanged(c.ConvID)
+		}
+	}
+}
+
+func (s *shell) refreshStatus() {
+	st := s.backend.Status()
+	s.banners.update(st)
+	s.status.update(st)
+	s.account.setPaired(st.Paired)
+	if st.Paired {
+		s.showMain(st)
+		return
+	}
+	s.showPairing()
+	notice := ""
+	if st.Cause == domain.CauseAuth {
+		notice = signedOutNotice
+	}
+	s.pairing.setNotice(notice)
+}
+
+func (s *shell) showMain(st view.Status) {
+	if s.pairing != nil {
+		s.pairing.Close()
+		s.pairing = nil
+	}
+	if s.main == nil {
+		s.main = newMainView(s.backend, s.now)
+		s.main.updateConversations(s.backend.Conversations())
+		s.center.Objects = []fyne.CanvasObject{s.main.object()}
+		s.center.Refresh()
+	}
+	s.main.setPaired(st.Paired)
+	s.status.object().Show()
+}
+
+func (s *shell) showPairing() {
+	if s.pairing != nil {
+		return
+	}
+	s.main = nil // drop the views of a wiped session
+	s.pairing = newPairingView(s.backend, s.run)
+	s.center.Objects = []fyne.CanvasObject{s.pairing.object()}
+	s.center.Refresh()
+	s.status.object().Hide()
 }

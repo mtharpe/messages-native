@@ -5,9 +5,9 @@ import (
 	"sync"
 	"time"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
 	"messages-native/internal/fake"
-	"messages-native/internal/ui/port"
 )
 
 // Paging constants, matching ADR §11.7 (50-message pages, ≤ 200 in RAM).
@@ -35,24 +35,26 @@ type Options struct {
 	Now func() time.Time
 }
 
-// Backend implements port.Backend over a fake.Messenger.
+// Backend implements view.Backend over a fake.Messenger.
 type Backend struct {
 	opts Options
 	fake *fake.Messenger
 
 	mu        sync.Mutex
-	status    port.Status
+	status    view.Status
 	convs     []domain.Conversation
 	history   map[string][]domain.Message // oldest first: the stand-in cache
 	windows   map[string]*window
-	listeners map[int]port.Listener
+	listeners map[int]view.Listener
 	nextLID   int
+
+	failNextUnpair bool
 
 	done chan struct{}
 	wg   sync.WaitGroup
 }
 
-var _ port.Backend = (*Backend)(nil)
+var _ view.Backend = (*Backend)(nil)
 
 // New starts a preview backend. Call Close when done.
 func New(opts Options) *Backend {
@@ -67,10 +69,10 @@ func New(opts Options) *Backend {
 			PairingDelay:  opts.PairingDelay,
 			IncomingEvery: opts.IncomingEvery,
 		}),
-		status:    port.Status{State: domain.StateUnpaired, Paired: opts.Paired},
+		status:    view.Status{State: domain.StateUnpaired, Paired: opts.Paired},
 		history:   map[string][]domain.Message{},
 		windows:   map[string]*window{},
-		listeners: map[int]port.Listener{},
+		listeners: map[int]view.Listener{},
 		done:      make(chan struct{}),
 	}
 	b.wg.Add(1)
@@ -95,16 +97,16 @@ func (b *Backend) Close() error {
 	return err
 }
 
-// Status implements port.Backend.
-func (b *Backend) Status() port.Status {
+// Status implements view.Backend.
+func (b *Backend) Status() view.Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.status
-	s.Banners = append([]port.Banner(nil), b.status.Banners...)
+	s.Banners = append([]view.Banner(nil), b.status.Banners...)
 	return s
 }
 
-// Conversations implements port.Backend.
+// Conversations implements view.Backend.
 func (b *Backend) Conversations() []domain.Conversation {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -116,8 +118,8 @@ func (b *Backend) Conversations() []domain.Conversation {
 	return out
 }
 
-// Subscribe implements port.Backend.
-func (b *Backend) Subscribe(l port.Listener) func() {
+// Subscribe implements view.Backend.
+func (b *Backend) Subscribe(l view.Listener) func() {
 	b.mu.Lock()
 	id := b.nextLID
 	b.nextLID++
@@ -131,9 +133,9 @@ func (b *Backend) Subscribe(l port.Listener) func() {
 }
 
 // notify calls every listener. Call it without holding mu.
-func (b *Backend) notify(changes ...port.Change) {
+func (b *Backend) notify(changes ...view.Change) {
 	b.mu.Lock()
-	ls := make([]port.Listener, 0, len(b.listeners))
+	ls := make([]view.Listener, 0, len(b.listeners))
 	for _, l := range b.listeners {
 		ls = append(ls, l)
 	}

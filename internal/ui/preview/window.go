@@ -4,30 +4,30 @@ import (
 	"context"
 	"sort"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
-	"messages-native/internal/ui/port"
 )
 
 // window is the part of history[convID] exposed to the view: [lo, hi).
 type window struct{ lo, hi int }
 
-// Thread implements port.Backend.
-func (b *Backend) Thread(convID string) port.ThreadWindow {
+// Thread implements view.Backend.
+func (b *Backend) Thread(convID string) view.ThreadWindow {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w, ok := b.windows[convID]
 	if !ok {
-		return port.ThreadWindow{}
+		return view.ThreadWindow{}
 	}
 	all := b.history[convID]
-	return port.ThreadWindow{
+	return view.ThreadWindow{
 		Messages: append([]domain.Message(nil), all[w.lo:w.hi]...),
 		HasOlder: w.lo > 0,
 		HasNewer: w.hi < len(all),
 	}
 }
 
-// OpenConversation implements port.Backend.
+// OpenConversation implements view.Backend.
 func (b *Backend) OpenConversation(convID string) {
 	b.mu.Lock()
 	all := b.history[convID]
@@ -38,11 +38,11 @@ func (b *Backend) OpenConversation(convID string) {
 		}
 	}
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID}, port.Change{Kind: port.ConversationsChanged})
+	b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID}, view.Change{Kind: view.ConversationsChanged})
 	b.goRun(func(ctx context.Context) { b.fetchNewest(ctx, convID) })
 }
 
-// LoadOlder implements port.Backend.
+// LoadOlder implements view.Backend.
 func (b *Backend) LoadOlder(convID string) {
 	b.moveWindow(convID, func(w *window, _ int) {
 		w.lo = max(w.lo-pageSize, 0)
@@ -50,7 +50,7 @@ func (b *Backend) LoadOlder(convID string) {
 	})
 }
 
-// LoadNewer implements port.Backend.
+// LoadNewer implements view.Backend.
 func (b *Backend) LoadNewer(convID string) {
 	b.moveWindow(convID, func(w *window, n int) {
 		w.hi = min(w.hi+pageSize, n)
@@ -66,7 +66,7 @@ func (b *Backend) moveWindow(convID string, move func(w *window, n int)) {
 	}
 	b.mu.Unlock()
 	if ok {
-		b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+		b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID})
 	}
 }
 
@@ -89,7 +89,7 @@ func (b *Backend) fetchNewest(ctx context.Context, convID string) {
 		w.lo, w.hi = max(n-pageSize, 0), n
 	}
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+	b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID})
 }
 
 // upsertMessageLocked inserts or updates by ID, or by TmpID for our echo.

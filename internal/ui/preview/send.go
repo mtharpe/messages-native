@@ -3,11 +3,11 @@ package preview
 import (
 	"context"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
-	"messages-native/internal/ui/port"
 )
 
-// Send implements port.Backend: Sending when Ready, Queued otherwise.
+// Send implements view.Backend: Sending when Ready, Queued otherwise.
 func (b *Backend) Send(convID, text string) {
 	tmpID := domain.NewTmpID()
 	b.mu.Lock()
@@ -25,13 +25,13 @@ func (b *Backend) Send(convID, text string) {
 		Timestamp: b.opts.Now(), Status: status,
 	})
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+	b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID})
 	if ready {
 		b.goRun(func(ctx context.Context) { b.sendOne(ctx, convID, tmpID, text) })
 	}
 }
 
-// Resend implements port.Backend.
+// Resend implements view.Backend.
 func (b *Backend) Resend(convID, tmpID string) {
 	text, ok := b.setStatusByTmp(convID, tmpID, domain.StatusSending)
 	if !ok {
@@ -40,14 +40,14 @@ func (b *Backend) Resend(convID, tmpID string) {
 	b.goRun(func(ctx context.Context) { b.sendOne(ctx, convID, tmpID, text) })
 }
 
-// DeleteFailed implements port.Backend.
+// DeleteFailed implements view.Backend.
 func (b *Backend) DeleteFailed(convID, tmpID string) {
 	b.mu.Lock()
 	b.removeLocked(convID, func(m domain.Message) bool {
 		return m.TmpID == tmpID && m.Status == domain.StatusFailed
 	})
 	b.mu.Unlock()
-	b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+	b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID})
 }
 
 func (b *Backend) sendOne(ctx context.Context, convID, tmpID, text string) {
@@ -89,7 +89,7 @@ func (b *Backend) setStatusByTmp(convID, tmpID string, status domain.MessageStat
 	}
 	b.mu.Unlock()
 	if found {
-		b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+		b.notify(view.Change{Kind: view.ThreadChanged, ConvID: convID})
 	}
 	return text, found
 }

@@ -6,7 +6,7 @@ import (
 	"messages-native/internal/domain"
 )
 
-// StartPairing implements port.Backend. It forwards the fake's updates and,
+// StartPairing implements view.Backend. It forwards the fake's updates and,
 // on success, connects. The QR passes through and is never kept here.
 func (b *Backend) StartPairing(ctx context.Context) (<-chan domain.PairingUpdate, error) {
 	updates, err := b.fake.StartPairing(ctx)
