@@ -1,0 +1,95 @@
+package preview
+
+import (
+	"context"
+
+	"messages-native/internal/domain"
+	"messages-native/internal/ui/port"
+)
+
+// Send implements port.Backend: Sending when Ready, Queued otherwise.
+func (b *Backend) Send(convID, text string) {
+	tmpID := domain.NewTmpID()
+	b.mu.Lock()
+	if !b.status.Paired {
+		b.mu.Unlock()
+		return
+	}
+	ready := b.status.State == domain.StateReady
+	status := domain.StatusQueued
+	if ready {
+		status = domain.StatusSending
+	}
+	b.upsertMessageLocked(domain.Message{
+		TmpID: tmpID, ConvID: convID, Text: text, FromMe: true,
+		Timestamp: b.opts.Now(), Status: status,
+	})
+	b.mu.Unlock()
+	b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+	if ready {
+		b.goRun(func(ctx context.Context) { b.sendOne(ctx, convID, tmpID, text) })
+	}
+}
+
+// Resend implements port.Backend.
+func (b *Backend) Resend(convID, tmpID string) {
+	text, ok := b.setStatusByTmp(convID, tmpID, domain.StatusSending)
+	if !ok {
+		return
+	}
+	b.goRun(func(ctx context.Context) { b.sendOne(ctx, convID, tmpID, text) })
+}
+
+// DeleteFailed implements port.Backend.
+func (b *Backend) DeleteFailed(convID, tmpID string) {
+	b.mu.Lock()
+	b.removeLocked(convID, func(m domain.Message) bool {
+		return m.TmpID == tmpID && m.Status == domain.StatusFailed
+	})
+	b.mu.Unlock()
+	b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+}
+
+func (b *Backend) sendOne(ctx context.Context, convID, tmpID, text string) {
+	if err := b.fake.SendText(ctx, convID, tmpID, text); err != nil {
+		b.setStatusByTmp(convID, tmpID, domain.StatusFailed)
+	}
+}
+
+// drainOutbox sends Queued messages in order, one at a time.
+func (b *Backend) drainOutbox(ctx context.Context) {
+	b.mu.Lock()
+	var queued []domain.Message
+	for _, all := range b.history {
+		for _, m := range all {
+			if m.Status == domain.StatusQueued {
+				queued = append(queued, m)
+			}
+		}
+	}
+	b.mu.Unlock()
+	for _, m := range queued {
+		if _, ok := b.setStatusByTmp(m.ConvID, m.TmpID, domain.StatusSending); ok {
+			b.sendOne(ctx, m.ConvID, m.TmpID, m.Text)
+		}
+	}
+}
+
+// setStatusByTmp sets the status of our message with that tmp ID and returns
+// its text.
+func (b *Backend) setStatusByTmp(convID, tmpID string, status domain.MessageStatus) (string, bool) {
+	b.mu.Lock()
+	text, found := "", false
+	for i, m := range b.history[convID] {
+		if m.TmpID == tmpID {
+			b.history[convID][i].Status = status
+			text, found = m.Text, true
+			break
+		}
+	}
+	b.mu.Unlock()
+	if found {
+		b.notify(port.Change{Kind: port.ThreadChanged, ConvID: convID})
+	}
+	return text, found
+}

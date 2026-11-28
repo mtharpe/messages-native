@@ -1,0 +1,139 @@
+# Messages Native: CI and release pipeline
+
+Owner: DevOps · Tickets: #15 (CI), #17 (release) · Status: **draft**, not active. There is no GitHub remote yet.
+Requirements from the user: the CI host is GitHub Actions; **every build runs in GitHub Actions** (no local release builds); installers are downloaded from **GitHub Releases**.
+Security rules followed: `docs/security.md` R-SC-1 to R-SC-4, R-CO-3 (the app contacts nothing else, so neither does the installer).
+
+## 1. Workflows
+
+| File | Trigger | Does |
+|---|---|---|
+| `.github/workflows/ci.yml` | push to `main`, pull request, and called by the release | `test` on Ubuntu 24.04 and macOS 15 (gofmt, vet, forbidden-pattern grep, `go test -race` under xvfb on Linux, a release build), and `security` (`govulncheck`, `gitleaks` on the full history) |
+| `.github/workflows/release.yml` | tag `vX.Y.Z[-pre]`, or manual run (dry run) | `guard` → `verify` (= ci.yml) → builds → installers → `publish` |
+
+Release flow:
+
+```
+tag vX.Y.Z
+  guard (valid version, commit is on main)
+    -> verify (all CI gates again; a failure stops the release)
+         -> build-linux (ubuntu-22.04) -> tar.gz ------------------------+
+                                       -> package-flatpak (ubuntu-24.04) +--> publish
+         -> build-macos arm64 (macos-15)  --+                            |    SHA256SUMS
+         -> build-macos amd64 (macos-15-intel)+-> package-macos (.dmg) --+    build provenance
+                                                                              DRAFT GitHub Release
+```
+
+A manual run (Actions tab, "Run workflow") does everything except `publish`. Use it to test the pipeline without a tag: the installers are kept as workflow artifacts for 30 days.
+
+## 2. Runner matrix (and why)
+
+| Job | Runner | Reason |
+|---|---|---|
+| CI test, Linux | `ubuntu-24.04` | Fyne needs cgo and GL/X11/Wayland headers, so it builds on a native runner. xvfb gives the UI tests a display. |
+| CI test, macOS | `macos-15` (arm64) | Xcode command line tools are present. |
+| Release build, Linux | `ubuntu-22.04` | The oldest LTS image. A binary links against the glibc it was built with, so building on 22.04 (glibc 2.35) makes it run on newer distros too. A build on 24.04 would not start on Debian 12 or Ubuntu 22.04. |
+| Release build, macOS | `macos-15` (arm64) and `macos-15-intel` (amd64) | Two native cgo builds (no cross-compiling), joined into one universal binary with `lipo`. |
+| Flatpak packaging | `ubuntu-24.04` | Recent `flatpak-builder`. |
+| Linux arm64 | **not in v1** | ADR says "best effort". The hosted arm64 runner is free only for public repositories; on a private one the job would wait for a runner that never comes. Adding it is one matrix line once the repo is public. |
+
+Runner labels are pinned (no `-latest`), so an image migration never changes a release under us. Bumping them is a reviewed PR.
+
+## 3. Supply-chain and least-privilege choices
+
+- Only five first-party actions (`actions/checkout`, `setup-go`, `upload-artifact`, `download-artifact`, `attest-build-provenance`), each pinned to a full commit SHA with the tag in a comment. Tools (`govulncheck`, `gitleaks`) are run with `go run <module>@<pinned version>`, verified by the Go checksum database. No third-party release or signing action. The release is created with the `gh` CLI that is already on the runner.
+- Workflow-level `permissions: {}`. Jobs get `contents: read`. **Only `publish` can write**: `contents: write` (create the release), `id-token: write` and `attestations: write` (provenance).
+- `persist-credentials: false` on every checkout. No `pull_request_target`. No secret is exposed to pull requests.
+- Release builds use `cache: false` for the Go toolchain, so a cache written by a pull request cannot reach a release binary.
+- Tag, version and ref names reach shell steps only through environment variables, never as `${{ }}` inside a script.
+- The release builds with `-mod=readonly`, `-trimpath` and `-ldflags='-s -w'` (R-SC-1, R-SC-3), using the Go patch version in `.go-version` (one place; bump it when `govulncheck` reports a standard-library fix).
+- `guard` refuses a tag whose commit is not reachable from `main`.
+- The tar.gz is reproducible (sorted entries, fixed owner, mode and mtime from the commit date). The Flatpak and dmg are not: they pull the latest Flathub runtime, or run `hdiutil`, so they are covered by the checksums and attestation instead.
+- Every installer wraps **the same binary** that CI built and tested (Flatpak and tar.gz share it; the .dmg joins the two macOS builds). Nothing is rebuilt at packaging time.
+- Outputs: `SHA256SUMS` plus a signed SLSA build provenance attestation for every file (Sigstore, through GitHub).
+- The release is created as a **draft**. A human reads the notes and clicks Publish. Turn on "Immutable releases" in the repository settings so a published release's assets and tag can never be replaced.
+- Third parties reached at build time, all signature-checked by their tools: Ubuntu apt mirrors, the Flathub runtime (OSTree GPG), the Go module proxy and checksum database.
+
+## 4. Installer formats
+
+### Linux
+
+| Option | For | Against |
+|---|---|---|
+| **Flatpak bundle** (recommended, drafted) | Sandboxed with an auditable permission list (network, display, GPU, FULL Secret Service access, meaning every item in the unlocked login collection, because go-keyring cannot use the per-app Secret portal (follow-up in docs/security.md); no filesystem access). Works on immutable distros such as the Fedora Atomic machine this is developed on. Same app on every distro. | Needs Flatpak and the Flathub runtime on the user's machine. A single-file bundle does not auto-update. Flathub listing is a separate, later task (it requires building from source). |
+| **tar.gz** (drafted, always shipped) | Zero dependencies to produce, easy to verify, the fallback for anyone. Has the binary, the `.desktop` file, LICENSE, README. | Manual install; needs the GL and X11 libraries on the host. |
+| .deb | Familiar on Debian and Ubuntu. | One more format to maintain. Easy to add with `dpkg-deb` on request. |
+| AppImage | One file, no install. | Needs FUSE 2 on the host (missing on Fedora Atomic), no sandbox, no update story. |
+| .rpm | Native on Fedora. | Same cost as .deb. |
+
+Recommendation: **Flatpak + tar.gz for v1**; add .deb if Ubuntu users ask.
+
+### macOS: .dmg
+
+A universal (arm64 + x86_64) `Messages Native.app` in a `.dmg`, minimum **macOS 13**. The release is built with Go 1.27, which dropped macOS 12 (the ADR's macOS 12 came from Go 1.26). The floor is one variable, `MACOS_MIN_VERSION` in `release.yml`; the packaging step refuses a binary that does not declare it. Supporting macOS 12 again means building releases with Go 1.26.x (a decision for the architect; macOS 12 has been out of Apple support since 2024).
+
+| Signing mode | Cost | What the user sees |
+|---|---|---|
+| **Ad-hoc signature** (what the draft does by default) | Free | Apple silicon needs at least an ad-hoc signature to run, so the app launches, but Gatekeeper blocks it on first open ("cannot verify the developer"). On macOS 15 the user must open System Settings > Privacy & Security > "Open Anyway", or run `xattr -dr com.apple.quarantine "/Applications/Messages Native.app"`. First check the download (`sha256sum -c SHA256SUMS` or `shasum -a 256 -c`, and `gh attestation verify`), because removing the quarantine flag skips Gatekeeper's only check. Fine for early testers, poor for anyone else. |
+| **Developer ID signed + notarized** (drafted, off until secrets exist) | Apple Developer Program, 99 USD per year | Opens normally. Required for a release meant for the public. |
+
+Signing needs six values, stored as secrets of the GitHub Environment `release-macos` (not repository secrets): `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`. Use an App Store Connect API key (revocable, scoped), not an Apple ID password. With no secrets, the same job falls back to ad-hoc signing, so nothing else changes.
+
+A signed bundle also unlocks security finding F1 (`docs/security.md` §5): the darwin keychain backend can move to the Security framework so the item's ACL is bound to our signed binary. That is a separate ticket for the session owner.
+
+## 5. Decisions taken and what is still open
+
+Decided by the user (2026-11-28):
+1. The repository is **public**, default branch `main`. DevOps does not create or push it; the user does.
+2. macOS ships **ad-hoc signed** for now. The Developer ID and notarization path stays in `package-macos.sh` but is inactive until the six secrets exist.
+3. Linux ships **Flatpak + tar.gz** only, no .deb.
+4. The app icon is a **generated placeholder** (`packaging/icons/dev.messagesnative.app.png`, a plain speech bubble). Replace the file when real artwork exists; nothing else changes.
+5. The licence is **AGPL-3.0-only**.
+
+Still open:
+- **macOS minimum: 13 (what is drafted) or 12.** Go 1.27 needs 13; keeping 12 means releasing with Go 1.26.x. The README and ADR §10.5 still say 12 until the architect and user decide.
+
+To do once the remote exists (user, in the repository settings):
+- Actions enabled, "Read repository contents" as the default workflow permission, branch protection on `main` requiring the `ci` jobs, "Immutable releases" on.
+- A tag ruleset for `v*`: only maintainers create tags, nobody updates or deletes them. The `guard` job only proves the commit is on `main` if tag pushes are restricted.
+- An Environment named `release-macos` with deployment policy "selected tags: `v*.*.*`" and a **required reviewer**. Only tag runs attach that Environment, so a dry run on any branch never receives signing secrets and signs ad-hoc.
+- Then DevOps runs the release workflow manually (dry run) and fixes what the first real run shows (section 7).
+
+## 6. Runbook
+
+Cut a release (once the remote exists):
+
+```sh
+git tag -s v0.1.0 -m "v0.1.0"        # or -a if you do not sign tags
+git push origin v0.1.0
+```
+
+Then watch the `release` run. When it finishes, open the draft release, read the notes, download one installer and check it, then click **Publish**.
+
+Verify a download:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify messages-native_0.1.0_linux_amd64.tar.gz --repo <owner>/<repo>
+flatpak install --user ./messages-native_0.1.0_linux_amd64.flatpak
+```
+
+Dry run: Actions, `release`, **Run workflow**. No tag, nothing published.
+
+**Rollback.**
+- Before Publish (draft): delete the draft release and the tag (`gh release delete vX.Y.Z --cleanup-tag`). Nothing is public.
+- After Publish: do not move or reuse the tag. Mark the release as pre-release or delete it (`gh release delete vX.Y.Z --cleanup-tag`, unless immutable releases blocks it), then ship `vX.Y.(Z+1)` from a fix. Users keep the Flatpak or dmg they have; nothing in the app phones home to update (R-CO-3), so a withdrawn release does not affect installed copies.
+- Pipeline changes themselves are ordinary commits: revert the PR.
+
+**Watch after the first release:** that the three installers install and start on a clean machine (Fedora with Flatpak, a Mac on macOS 13 to 15), that the keychain item is created (Secret Service in the Flatpak sandbox is the one most likely to need a permission tweak), and the size of each file.
+
+## 7. Known risks and what is not verified yet
+
+This draft was linted (`actionlint`, `shellcheck`) and the version and tarball scripts were run locally. Nothing could run on GitHub, because there is no remote. The first dry run will show:
+
+- the apt package list for Fyne on Ubuntu (`libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev`). The build was checked in the Fedora distrobox, where Fyne 2.8 links the X11 and Wayland libraries;
+- the Flatpak build (runtime 25.08 and that it contains the X11, Wayland and GL libraries the binary links);
+- the macOS minimum-version check and the universal binary;
+- the signing and notarization path (needs the secrets above).
+
+Costs: public repository, hosted runners, all free. Private repository: Linux minutes are 1x and macOS 10x of the plan's allowance; a release run uses about 40 macOS minutes.

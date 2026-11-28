@@ -1,0 +1,514 @@
+# Messages Native — Architecture (ADR-001)
+
+Status: **Accepted** (2026-11-28) · Amended A1 (2026-11-28): product context and
+encrypted offline cache · Owner: Architect
+
+## 0. Product context (from the user)
+
+- **What it is:** a desktop client that works and looks like standard Google
+  Messages (Messages for Web): a two-pane layout, conversation list on the left,
+  thread on the right, chat bubbles, a composer at the bottom.
+- **Why it exists:** it is native, not Electron. The main advantage is **much lower
+  memory use** than a browser tab or an Electron wrapper. Memory is a
+  first-class requirement (budget in §11.7).
+- **Hard constraint:** it **caches messages** for speed (instant start, no wait
+  for the phone) and for **offline use** (read and compose without the phone or
+  the network). The cache is encrypted at rest (§11).
+- **Look, not branding:** we follow the layout and interaction patterns. We do
+  not use Google's logo, the product name "Google Messages" as the app name,
+  or Google's proprietary fonts or icons. The app is called "Messages Native".
+
+## 1. Decision
+
+A single native Go binary for Linux and macOS:
+
+- **Protocol:** `libgm` (`go.mau.fi/mautrix-gmessages/pkg/libgm`), the open-source
+  implementation of the Google Messages for Web pairing protocol. The user scans a
+  QR code with the Google Messages app on their phone; the phone stays the SMS/RCS
+  endpoint and the desktop app is a paired client.
+- **UI:** Fyne v2 (`fyne.io/fyne/v2`), compiled to native code, no Electron, no
+  webview, no HTML.
+- **Secrets:** the libgm session (`AuthData`: pairing keys and tokens) is kept
+  only in the OS keychain through `github.com/zalando/go-keyring`
+  (Secret Service over D-Bus on Linux, Keychain on macOS). No password ever
+  exists in the app.
+- **Message data:** an **encrypted on-disk cache** (bbolt, one AES-256-GCM
+  sealed record per item, key in the OS keychain), plus a small in-RAM window
+  over it. See §11. Without a keychain, nothing is written to disk and the cache
+  lives in memory for that run only.
+- **Run contract:** `make run` (wrapper around `go run ./cmd/messages-native`).
+
+## 2. Why
+
+| Option | Verdict |
+|---|---|
+| libgm web pairing (chosen) | The only maintained, working implementation of the protocol. Lets v1 really send and receive. |
+| Writing our own port of the protocol (Rust, etc.) | Avoids AGPL, but means weeks of reverse-engineering and carries the same ToS risk. Rejected. |
+| Official API | Does not exist for consumer Google Messages. |
+| Fyne (chosen) | Pure Go on top of libgm, same language end to end. Builds with one command on both OSes. |
+| GTK4 / libadwaita | Best look on Linux, poor fit on macOS (Homebrew GTK). Rejected for v1. |
+| Qt 6 via miqt | Native look, but a heavy cgo build and Qt has to be installed. Rejected for v1. |
+| Tauri / Wails | Webview-based, so it conflicts with "no web technologies". Rejected. |
+
+## 3. Consequences (what this breaks or costs)
+
+1. **Licence:** libgm is AGPL-3.0, so this repository must be AGPL-3.0
+   (`LICENSE` file, and the source must be offered to anyone who gets a binary).
+2. **Unofficial protocol:** Google can change it without notice. Pin the libgm
+   version in `go.mod` and keep everything libgm-specific inside
+   `internal/gmclient` so a breakage touches one package.
+3. **Phone dependency:** the phone must be online. When it is not, the app shows
+   "Phone not reachable"; it is not treated as a crash.
+4. **Data path through Google:** traffic goes app ⇄ Google relay
+   (`instantmessaging-pa.googleapis.com`) ⇄ phone. Transport is TLS, and payloads
+   are additionally AES-CTR + HMAC encrypted with the pairing keys. The user is
+   told this on the pairing screen **before** anything is sent (consent rule).
+5. **Build prerequisites (Fyne uses cgo + OpenGL):** Go **1.27.4** (pinned in `.go-version`;
+   libgm v0.2611.0 needs ≥ 1.26) and a C compiler
+   on both OSes; on Linux also the GL/X11 headers (Fedora: `mesa-libGL-devel
+   libXcursor-devel libXrandr-devel libXinerama-devel libXi-devel libXxf86vm-devel`;
+   Debian/Ubuntu: `libgl1-mesa-dev xorg-dev`); on macOS, the Xcode Command Line
+   Tools. The README lists them.
+6. **Linux without a Secret Service daemon:** fail closed. The session is not
+   persisted, so the user re-pairs on every launch, and a banner explains why.
+   Never fall back to a plaintext file.
+7. **Look:** Fyne draws its own widgets. We use a custom Fyne theme that gives a
+   Google-Messages-like look (§0) instead of a platform-native look. That is
+   accepted for v1.
+8. **macOS Keychain ACL (accepted limitation, security F1):** go-keyring writes
+   through `/usr/bin/security`, so the item's ACL trusts that tool and not our
+   app. Any process running as the same user can likely read the session without
+   a prompt, which is the same as Linux Secret Service. Code running as the same
+   user is out of the v1 threat model. When the app is signed and packaged, the
+   darwin `SecretStore` moves to the Security framework (cgo); only
+   `internal/session` changes.
+9. **Keychain size limit (security F2):** macOS go-keyring rejects large items
+   (`ErrSetDataTooBig`, roughly 4 KB once encoded). `SecretStore` stores
+   `base64(zlib(AuthData))`. #4 round-trips a real-size blob on a Mac. If that
+   still does not fit, the pre-approved fallback is **envelope encryption**: a
+   random 256-bit key lives in the keychain, and AuthData is sealed with
+   AES-256-GCM in a 0600 file under the user config directory. The keychain
+   stays mandatory (no keychain means no persistence, R-KC-2), so this is not a
+   "file fallback". It is applied on every platform, so there is one code path.
+
+## 4. v1 scope
+
+In scope:
+- QR pairing, automatic reconnect on launch from the keychain session.
+- Conversation list, sorted by last activity, shown **from the cache at launch**
+  and then refreshed from the phone.
+- Thread view: paged from the cache (scrolling up loads older pages), plus new
+  messages arriving live.
+- Sending a text message in an existing conversation, **including offline**: it
+  goes into the outbox and is sent on reconnect (§11.5).
+- Google-Messages-like theme: initials avatars (generated locally, never fetched),
+  bubbles, light and dark modes that follow the system.
+- Connection status bar (Connecting / Connected / Offline, showing saved messages /
+  Phone not reachable / Error).
+- Logout = unpair on the server + shred the cache + delete the keychain entries +
+  clear memory. A "Clear local cache" menu item shreds only the cache.
+
+Out of scope for v1: media/attachments (not cached either), new conversation,
+groups management, reactions, search, desktop notifications, Google-account
+(non-QR) pairing, packaging (.app / Flatpak).
+
+## 5. Module layout
+
+```
+cmd/messages-native/main.go     wiring only: build deps, start app, run UI
+internal/config/                constants: app ID, keychain service/key names, page sizes
+internal/domain/                Conversation, Message, Participant, ConnState, Event types
+                                + `Messenger` interface (the port the app depends on)
+internal/gmclient/              ONLY package importing libgm; implements domain.Messenger
+  client.go                     lifecycle: New, Pair, Connect, Disconnect, Unpair
+  events.go                     libgm events -> domain.Event
+  convert.go                    gmproto -> domain types
+  send.go                       SendText (builds SendMessageRequest, tmp ID)
+internal/fake/                  in-memory domain.Messenger for UI work and tests
+internal/session/               SecretStore (session blob) + CacheKeyStore (cache key), keyring impl
+internal/cache/                 encrypted on-disk cache (§11): Store interface,
+  bolt.go                       bbolt open/close, buckets, schema version
+  seal.go                       HKDF key split, AES-GCM seal/open, HMAC index keys
+  conversations.go, messages.go upserts and pages
+  outbox.go                     queued outgoing messages
+  evict.go                      size caps, eviction, compaction
+  memory.go                     in-memory Store (no keychain, tests)
+internal/store/                 small in-RAM window over the cache (list + open threads), mutex-guarded
+internal/app/                   Controller: connection state machine, event -> cache -> store -> UI
+internal/app/view/              UI-facing contract, no Fyne: Backend interface, Status, Banner,
+                                Change, ThreadWindow (the Controller implements view.Backend)
+internal/ui/                    window.go, pairing.go, conversations.go, thread.go,
+                                composer.go, statusbar.go
+```
+
+Rules: `ui` imports `app/view` and `domain`, never `gmclient`, `app` internals or libgm. `app` imports
+`domain`, `store`, `cache` and `session`, never libgm. `cache` imports only
+`domain` (+ bbolt, x/crypto); it gets its key as bytes and never calls the keychain. Each file has one responsibility
+(AGENTS.md).
+
+## 6. Key contracts
+
+```go
+// internal/domain
+type Messenger interface {
+    StartPairing(ctx context.Context) (<-chan PairingUpdate, error) // QR URLs, refreshed; then success/failure
+    Connect(ctx context.Context) error                               // uses restored session
+    UseHere(ctx context.Context) error                               // reclaim the single active web session
+    ListConversations(ctx context.Context, limit int) ([]Conversation, error)
+    FetchMessages(ctx context.Context, convID string, before *MessageRef, limit int) ([]Message, error) // nil = newest page
+    SendText(ctx context.Context, convID, tmpID, text string) error  // caller-supplied tmpID from NewTmpID()
+    Events() <-chan Event                                            // MessageReceived, MessageStatus, ConversationUpdated, ConnStateChanged, SessionChanged, MessageDeleted{ConvID, MessageID}
+    SessionBlob() (SessionData, error)                               // AuthData; a []byte type that prints [redacted] (R-LG-5)
+    Unpair(ctx context.Context) error
+    Close() error
+}
+
+// internal/session
+type SecretStore interface {
+    Load() ([]byte, error)   // ErrNotFound when unpaired
+    Save(blob []byte) error
+    Delete() error
+}
+type CacheKeyStore interface {     // keychain entry "cache-key", separate from the session
+    Load() ([]byte, error)         // ErrNotFound = key definitely gone (wipe trigger, §11.6)
+    LoadOrCreate() ([]byte, error) // creates 32 random bytes ONLY on ErrNotFound, after a successful keychain write
+    Delete() error                 // crypto-shred
+}
+// session errors: ErrNotFound, ErrUnavailable (transient: never wipe), ErrCorrupt (R-KC-6), ErrTooLarge (R-KC-7)
+
+// internal/cache
+type Store interface {
+    UpsertConversations(convs []domain.Conversation) error
+    Conversations(limit int) ([]domain.Conversation, error)            // by last activity
+    UpsertMessages(convID string, msgs []domain.Message) error         // by message ID
+    Messages(convID string, before time.Time, limit int) ([]domain.Message, error) // one page, newest first
+    ReplaceTmpID(convID, tmpID, realID string) error
+    DeleteMessage(convID, msgID string) error
+    EnqueueOutbox(item domain.OutboxItem) error
+    Outbox() ([]domain.OutboxItem, error)
+    RemoveOutbox(id string) error
+    Wipe() error  // drop all data and delete the file (the caller shreds the key FIRST)
+    Close() error
+}
+```
+
+**UI contract (`internal/app/view`, decided 2026-11-28):**
+- **Snapshots:** `Status()`, `Conversations()`, `Thread(convID) ThreadWindow`. They
+  return copies and never block on the network.
+- **`Subscribe(Listener) (unsubscribe func())`:** delivers `Change{Kind, ConvID}`
+  from any goroutine and never blocks. The UI wraps each change in `fyne.Do` and
+  re-reads the snapshots.
+- **Actions** (fire and forget): `StartPairing(ctx)`, called only from the
+  consent screen's Connect button, plus `UseHere`, `OpenConversation`,
+  `LoadOlder`, `LoadNewer`, `Send`, `Resend`, `DeleteFailed`, `Logout` and
+  `ClearCache`.
+- **`Status{State domain.ConnState; Paired; Offline; Banners}`.** `Offline` is
+  derived by the app: it is set when `ConnStateChanged.Cause == CauseNetwork`.
+  `ConnStateChanged` carries a `Cause` (None, Network, Server, Auth) that
+  gmclient sets from the libgm error class.
+- **No error text:** Status carries no error string. The UI shows one generic
+  message per state (R-LG-2).
+- **Window choice:** pairing screen iff `!Paired`, otherwise the list. The
+  Controller loads the session and opens the cache synchronously in
+  `Start()`, before `ui.RunWith(backend)`, so `Paired` and the cached list are
+  ready on the UI's first read.
+
+`domain.Message.Status` gains `Queued`. `domain.OutboxItem` = {ID, ConvID, TmpID,
+Text, CreatedAt, Attempts, PairingHash}. `domain.MessageRef` = {ID, Timestamp}:
+libgm's paging cursor needs both, and the cache has both. `domain.NewTmpID()`
+produces libgm's format (a random lowercase v4 UUID, as `util.GenerateTmpID` does in v0.2611.0) without importing libgm.
+gmclient rejects any other format with `ErrInvalidArgument`. The tmp ID is
+written to the outbox BEFORE the send, so after a crash the reconnect sync can
+look for it (§11.5).
+
+`ConnState` values: `Unpaired`, `Pairing`, `Connecting`, `Ready`, `Reconnecting`
+(transient listen error), `PhoneOffline` (phone not responding), `ActiveElsewhere`
+(another Messages for Web tab took the session; the UI offers "Use here", which
+calls `UseHere`), `Error`. A fatal error, or the pairing being revoked from the
+phone, maps to `Unpaired`.
+
+`SessionChanged` is emitted on pairing success and on every libgm token refresh.
+On it, the app calls `SessionBlob()` and re-saves the keychain entry. gmclient
+never touches the keychain, and no libgm or gmproto type ever leaves gmclient.
+
+The exact libgm API is verified at v0.2611.0 (2026-11-16) in `docs/protocol-findings.md` §2. Key
+points: the libgm event handler is synchronous and must not block, so gmclient
+copies events onto a buffered channel. `SendText` resolves the participant ID and
+the SIM payload internally from `Settings` and `Conversation` events. `IsOld`
+messages are replays: they update the store and are never notified as new.
+
+## 7. Runtime flow
+
+```
+launch -> open cache (key from keychain) -> render cached list immediately
+       -> session.Load
+  ├─ not found ──> Unpaired: pairing screen (consent text + "Connect" button)
+  │                 -> StartPairing -> QR shown (refreshes) -> PairSuccessful
+  │                 -> SessionChanged -> session.Save(SessionBlob)
+  │                 -> Disconnect, wait ≥ 2 s (or the phone unpairs us) -> Connecting
+  └─ found ──────> Connecting -> Connect -> Ready
+Ready: ListConversations -> cache upsert -> store window -> list view
+       select conv -> cache page shown at once -> FetchMessages -> merge -> refresh
+       Events(): MessageReceived/Status -> cache upsert -> store window -> UI refresh
+       drain outbox (§11.5)
+       send -> optimistic message (status Sending) -> SendText -> status from events
+not Ready: reading is from the cache; send -> outbox (status Queued)
+fatal auth error -> cacheKey.Delete -> cache.Wipe -> session.Delete -> Unpaired
+logout -> Unpair (best effort, 5 s timeout) -> ALWAYS cacheKey.Delete -> cache.Wipe
+          -> session.Delete -> store.Clear -> Unpaired
+          (if Unpair failed: tell the user to remove the device on the phone)
+```
+
+Delete matrix: `session.Delete()` is called ONLY on (a) explicit logout,
+(b) a fatal auth error (`ListenFatalError` with keys rejected or permission denied,
+`RevokePairData`, `GaiaLoggedOut`), or (c) a keychain blob that cannot be parsed.
+`ErrUnavailable` or any transient keyring error never deletes and never starts
+pairing silently. A failed re-save after `SessionChanged` shows a banner.
+A single-instance lock (one running client per user) prevents two clients from
+refreshing the same AuthData.
+
+Threading: libgm calls back on its own goroutines. The Controller is the only
+writer to `store` (mutex-guarded). Every UI change goes through `fyne.Do`
+(Fyne ≥ 2.6); no widget is touched from a libgm goroutine.
+
+## 8. Security rules (mapped to AGENTS.md)
+
+- **No password stored:** the app has no password field at all; auth is by QR pairing.
+- **Tokens:** stored only in the OS keychain, written with the service
+  `dev.messagesnative.app` (constant in `config`). They are never put in
+  logs, env, files or crash output.
+- **At rest:** message data reaches the disk **only** inside the encrypted cache
+  file (§11). It is never in logs, Fyne Preferences, temp files or anywhere else.
+  Debug logging (zerolog) is off by default, and even when enabled it redacts
+  message text and participant identifiers.
+- **In transit:** TLS to Google plus libgm's payload encryption; certificate
+  validation is never disabled.
+- **Untrusted content (security F3):** message bodies, contact names and titles
+  are rendered as plain text only (`widget.Label` / `TextSegment`). No
+  `NewRichTextFromMarkdown`, no `ParseMarkdown`, no `NewImageFromURI` or http(s)
+  `storage` URIs, so nothing remote is ever fetched (no tracking pixels). Links
+  are not clickable in v1. CI enforces this with a grep rule.
+- **QR URL = key material:** it embeds the AES/HMAC keys. It is never logged, it is
+  held only by the pairing screen, and it is dropped on success, cancel or timeout.
+- **AuthData** holds an ECDSA private key and tokens. Never put it in error
+  strings or `%v` output.
+- **libgm logging:** pass `zerolog.Nop()` by default. Even in debug mode, cap
+  libgm at Info, because at Debug it logs decrypted payloads.
+- **Consent:** nothing is sent before the user clicks "Connect" on a screen that
+  states that traffic goes through Google's servers to their phone. No telemetry,
+  no crash reporting, no update check.
+- **OS policies:** unprivileged user process, no daemon, no setuid; keychain
+  access prompts are left to the OS.
+
+## 9. Delivery steps
+
+Tracked as backlog tickets under the epic "v1 native Google Messages client":
+
+1. Scaffold: Go module, Makefile (`make run`), README run contract + prerequisites, AGPL LICENSE.
+2. Domain types + `Messenger` port + fake backend.
+3. Keychain session store.
+4. gmclient adapter over libgm.
+5. App controller (state machine) + in-memory store.
+5a. Encrypted message cache (§11), between steps 3 and 5.
+5b. Offline outbox and sync after reconnect (§11.5).
+5c. Google-Messages-like theme and avatars.
+5d. Memory and cold-start budget measurements (§11.7).
+6. UI: window, pairing screen, status bar.
+7. UI: conversation list, thread view, composer.
+8. Logout, error and offline states.
+9. Security review against section 8.
+
+Steps 6–7 can be built against the fake backend in parallel with step 4.
+
+Detailed requirements with IDs (R-KC, LG, QR, CO, TR, IN, AR, PR, SC) are in
+`docs/security.md`. Its MUST items are acceptance criteria on the owning tickets.
+
+## 10. Testing decisions (2026-11-28, answers to QA, see `docs/test-strategy.md`)
+
+1. **Messenger contract suite:** `internal/messengertest` exposes
+   `Run(t, newMessenger func(t) domain.Messenger)`. It is delivered with step 2,
+   and `internal/fake` must pass it. `gmclient` runs it only as an opt-in
+   integration test (build tag `integration` plus env `GM_LIVE=1`, using a real
+   throwaway phone). The live run must pass `messengertest.Live()` and
+   `SendTo(GM_LIVE_CONV_ID)`, or the send tests are skipped. It never runs in CI.
+2. **libgm fixtures:** prefer synthetic `gmproto` messages built in Go test code.
+   Captures from a throwaway account are allowed only when a synthetic one cannot
+   reproduce a case. Before commit they are scrubbed of phone numbers, names,
+   message text and keys, and QA reviews the scrubbing. The owner is whoever holds
+   step 4.
+3. **CI:** there is no git remote yet, so the CI host is still open. Write the
+   workflow for GitHub Actions (ubuntu + macos, xvfb for the UI smoke test) as a
+   draft. It is only switched on once the user picks a host.
+4. **Notifications:** out of scope for v1, so there is no abstraction now. When
+   they are added, they go behind a `Notifier` port in `domain`, with a fake.
+5. **Platforms:** Linux amd64 (arm64 best effort); **macOS ≥ 13**, both arm64 and
+   amd64. Decided 2026-11-28: Go 1.27 needs macOS 13, Apple stopped supporting
+   macOS 12 in 2024, and keeping 12 would mean a second release toolchain
+   (Go 1.26.x). One Go version, 1.27.4, is used everywhere.
+6. **Race checks:** `make test` runs `go test -race ./...`.
+
+## 11. Encrypted offline message cache (amendment A1)
+
+### 11.1 Engine: bbolt with one sealed record per item
+
+| Option | Verdict |
+|---|---|
+| **bbolt (`go.etcd.io/bbolt`) + per-record AES-256-GCM (chosen)** | Pure Go: no new cgo or system library, so `make run` is unchanged. It is maintained by etcd. Its memory-mapped pages are file-backed and the OS can reclaim them, which keeps the low-memory goal. Range scans by key give paging for free. |
+| SQLCipher | Encrypts the whole file, but the maintained Go bindings need OpenSSL (or a stale fork), which means a new system dependency on macOS. Rejected. |
+| SQLite (pure Go, modernc) + column encryption | Indexed columns stay in clear text, it adds about 10 MB to the binary, and its page cache costs RAM. Rejected. |
+| One encrypted JSON file per conversation | It has to be rewritten on every message and cannot load a single page. Rejected. |
+
+### 11.2 Keys
+
+- The master key is 32 random bytes in the keychain, in the entry `cache-key`
+  (service `dev.messagesnative.app`), separate from the session entry. It is
+  created only after a successful keychain write.
+- HKDF-SHA256 splits it into `kEnc` (AES-256-GCM) and `kIdx` (HMAC-SHA256 for
+  record keys), with the distinct info labels `…/cache/v1/enc` and `…/cache/v1/idx`.
+- Each record gets a fresh random 96-bit nonce. The AAD is
+  `"dev.messagesnative.app/cache/v1" ‖ bucket ‖ record key`, with each part
+  length-prefixed, so a record cannot be moved or swapped.
+- The cache directory and the file are checked with `Lstat`. The app refuses a
+  symlink, a wrong owner or a wrong mode.
+- Detailed requirements: `docs/security.md` R-CA-1 to R-CA-11.
+- A `meta` bucket holds the schema version and a sealed key-check value.
+- **No keychain** (ErrUnavailable): `cache.NewMemory()`. Nothing is written to
+  disk, and a banner says the messages are not saved.
+
+### 11.3 Layout
+
+| Bucket | Key | Value (sealed) |
+|---|---|---|
+| `meta` | `schema`, `keycheck` | version, AEAD(constant) |
+| `convs` | HMAC(kIdx, convID)[:16] | Conversation (name, participants, snippet, last activity, unread) |
+| `m/<convKey>` | big-endian ms timestamp ‖ HMAC(kIdx, msgID)[:8] | Message |
+| `midx` | HMAC(kIdx, msgID)[:16] | key in `m/…` (for status updates and tmp ID replacement) |
+| `outbox` | big-endian sequence number | OutboxItem |
+
+**Accepted leakage:** an attacker with the file but not the key learns the
+number of conversations and messages, their timestamps and the approximate
+sizes, but no IDs, names, numbers or text.
+
+- **File:** `os.UserCacheDir()/messages-native/cache.db`, in a 0700 directory,
+  with the file at 0600.
+- **macOS:** `~/Library/Caches` is excluded from Time Machine.
+- **Linux:** the README tells users to exclude `~/.cache` from their backups.
+- bbolt's file lock stops a second process from opening the cache. The
+  single-instance lock (§7) still applies.
+
+### 11.4 Scope and size limits (constants in `internal/config`)
+
+- **Cached:** conversation metadata and the text of messages, with status and
+  timestamps, plus the outbox.
+- **Not cached:** media, avatars (initials only), drafts, typing state, the
+  QR code, AuthData.
+- **Caps:**
+  - the 200 most recent conversations;
+  - the newest 2,000 messages per conversation;
+  - a soft cap of 128 MB on the file.
+- **Eviction:** at startup and every 500 writes, drop the oldest messages of the
+  least recently active conversations until the cache is under the caps.
+- **Compaction:** into a temp file in the same directory, then fsync, then
+  rename. It runs when more than half the file is free pages, **and also after
+  any deletion** (a message deleted on the phone, or eviction), because bbolt free
+  pages still hold old ciphertext that the live key can open (security F8). It
+  runs in the background **after** the first paint, so the ≤ 1 s cold-start
+  target holds.
+  A sealed "compaction pending" flag in `meta` makes the next launch retry a
+  compaction that was interrupted by a quit or a crash (R-CA-8).
+- **Deleted messages:** a message the phone reports as deleted is removed from the
+  cache. Any other message stays until eviction (known v1 limitation).
+
+### 11.5 Offline behaviour
+
+- **Read:** the list and the threads open from the cache with no network. The
+  status bar shows "Offline, showing saved messages", or "Phone not reachable".
+- **Compose:** allowed whenever the app is paired (consent was given at pairing,
+  R-CO-2).
+  - The message goes into the outbox, sealed, and shows with the status
+    **Queued**.
+  - On `Ready`, the outbox drains in FIFO order per conversation through
+    `SendText`, and each item is removed once the send is confirmed.
+  - The outbox survives quitting the app.
+  - Each item stores a hash of the pairing it was queued under. Items from another
+    pairing are dropped (security F9).
+  - An item whose queued time is in the future (the clock moved back) becomes
+    Failed, the same as an item older than 24 h.
+  - Each item keeps its tmp ID, which prevents double sends. When an item has
+    `Attempts > 0` and no outcome is known (the app crashed mid-send), the
+    reconnect sync first looks for that tmp ID among the fetched messages. If it
+    is there, the item is done. If it is not, the item becomes **Failed** for a
+    manual Resend, and is never re-sent automatically.
+  - An item older than **24 h** is never sent automatically. It turns **Failed**
+    with the actions Resend and Delete, so a stale message is never sent by
+    surprise.
+- **Sync on reconnect:**
+  - upsert `ListConversations(25)`;
+  - re-fetch the open thread (`FetchMessages(50)`) and merge by message ID;
+  - then prefetch the last 50 messages of the 10 most recent conversations, one
+    at a time, at low priority;
+  - `IsOld` replays are upserted silently.
+
+### 11.6 Wipe and corruption
+
+- **Logout and fatal auth error:** shred the key first (`CacheKeyStore.Delete`),
+  then `cache.Wipe()` (close and delete the file), then `session.Delete()`, in
+  that order and always (§7). If the key delete fails, it is reported, never
+  ignored.
+- **"Clear local cache":** shreds the key and wipes the cache, and keeps the
+  session. The next sync rebuilds the cache.
+- **Full wipe** (shred the key, wipe the cache, start empty, log only the error
+  class) happens ONLY when:
+  - the key-check fails;
+  - bbolt reports `ErrInvalid`, `ErrChecksum` or `ErrVersionMismatch`;
+  - or `CacheKeyStore` returns `ErrNotFound` while the file exists. That also
+    covers a crash right after the key was deleted.
+- **One bad record** (it fails AEAD but the key-check passes): delete that record
+  only.
+- **Every other open error** (security F10) means memory mode for this launch,
+  with the file untouched and a banner. That covers a lock timeout because a
+  second instance is running (bbolt is opened with an explicit
+  `Options.Timeout`), as well as EACCES, ENOSPC and I/O errors.
+- **Keychain unavailable or transient** (`ErrUnavailable`, a locked keyring, D-Bus
+  down, a declined prompt), security F7: run in memory mode for **this launch only**.
+  `cache.db` is left untouched and a banner shows. The cache is never wiped
+  because of a keychain error (this mirrors R-KC-3).
+- **`Wipe()`** deletes the whole cache directory: `cache.db`, compaction temp
+  files and lock files. At startup, the app also deletes any temp files left by a
+  crash (security F9).
+- **Pairing a different phone:** detected by a sealed HMAC(kIdx, phone device ID)
+  stored in `meta`. The app wipes first, then generates a new key.
+
+### 11.7 Memory and speed budget (the product's main promise)
+
+- **What RAM holds:**
+  - the conversation list (at most 200 summaries);
+  - the open thread as a window of at most 200 decrypted messages around the
+    viewport;
+  - an LRU of the last 3 threads.
+  Everything else stays sealed on disk and is decrypted one page (50 messages)
+  at a time.
+- `main` calls `debug.SetMemoryLimit(100 MiB)` (a constant) so the GC stays
+  tight.
+- bbolt uses its default mmap and no mlock.
+- **Targets (Linux, measured as PSS from `/proc/<pid>/smaps_rollup`):**
+  - **≤ 150 MB** after loading 200 cached conversations, opening 10 threads and
+    scrolling 1,000 messages;
+  - **≤ 120 MB** after 10 minutes idle.
+  - For reference, Messages for Web in a browser tab or Electron is typically
+    400 MB or more.
+- **Cold start:** the cached list is painted **≤ 1 s** after launch, before any
+  network.
+- QA measures these targets (step 5d). A regression of more than 10 % blocks the
+  merge.
+
+### 11.8 What this amendment changes
+
+- It reverses "no message data on disk in v1", which was in §1, §8, R-AR-1 and
+  the QA rules. Data on disk is now allowed only inside the cache, sealed under
+  a keychain key.
+- `docs/security.md`: R-AR-1 must be rewritten and R-AR-2 is now active, both by
+  the security engineer.
+- `docs/test-strategy.md` needs offline, cache, wipe and memory cases, by QA.
+- Plaintext copies can still reach swap or hibernation images through RAM. That
+  is out of scope, and the README notes it.

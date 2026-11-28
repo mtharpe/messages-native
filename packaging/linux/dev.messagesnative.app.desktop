@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Messages Native
+Comment=Native desktop client for Google Messages
+Exec=messages-native
+Icon=dev.messagesnative.app
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupWMClass=messages-native

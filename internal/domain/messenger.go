@@ -1,0 +1,46 @@
+package domain
+
+import "context"
+
+// Messenger is the port the app depends on (docs/architecture.md §6).
+// internal/gmclient implements it over libgm and internal/fake in memory.
+// Every implementation must pass internal/messengertest.
+//
+// Methods are safe for concurrent use. The Events channel is buffered; the
+// consumer must keep draining it, and it is closed by Close. Never call a
+// Messenger method from the goroutine that drains Events: when the buffer is
+// full, the method waits for that same goroutine to read, and blocks until
+// Close. Hand the work to another goroutine instead.
+type Messenger interface {
+	// StartPairing starts QR pairing. The channel yields QR codes (refreshed),
+	// then exactly one PairingSucceeded or PairingFailed, then closes.
+	// Cancelling ctx stops pairing.
+	StartPairing(ctx context.Context) (<-chan PairingUpdate, error)
+	// Connect opens the connection with the current session (ErrNotPaired
+	// without one). State changes arrive as ConnStateChanged events.
+	Connect(ctx context.Context) error
+	// UseHere reclaims the single active web session after StateActiveElsewhere.
+	UseHere(ctx context.Context) error
+	// ListConversations returns at most limit conversations (limit > 0),
+	// most recent activity first.
+	ListConversations(ctx context.Context, limit int) ([]Conversation, error)
+	// FetchMessages returns one page of at most limit messages (limit > 0),
+	// oldest first: the newest page when before is nil, otherwise the
+	// messages just older than before.
+	FetchMessages(ctx context.Context, convID string, before *MessageRef, limit int) ([]Message, error)
+	// SendText sends text (non-empty) under tmpID, which the caller made with
+	// NewTmpID (any other format: ErrInvalidArgument). MessageStatusChanged
+	// events and the MessageReceived echo carry that tmpID, and they may
+	// arrive before SendText returns.
+	SendText(ctx context.Context, convID, tmpID, text string) error
+	// Events returns the event channel. It is the same channel on every call.
+	Events() <-chan Event
+	// SessionBlob returns the serialized session for the keychain
+	// (ErrNotPaired without one). It is a secret: never log it.
+	SessionBlob() (SessionData, error)
+	// Unpair removes this device from the phone and drops the session.
+	Unpair(ctx context.Context) error
+	// Close releases resources and closes Events. It is idempotent; other
+	// methods then return ErrClosed.
+	Close() error
+}

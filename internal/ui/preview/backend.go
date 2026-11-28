@@ -1,0 +1,164 @@
+package preview
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"messages-native/internal/domain"
+	"messages-native/internal/fake"
+	"messages-native/internal/ui/port"
+)
+
+// Paging constants, matching ADR §11.7 (50-message pages, ≤ 200 in RAM).
+const (
+	pageSize  = 50
+	windowCap = 200
+	listLimit = 200
+)
+
+// queryTimeout bounds each call into the fake.
+const queryTimeout = 5 * time.Second
+
+// Options configures the preview.
+type Options struct {
+	// Paired starts with a session, as if restored from the keychain.
+	Paired bool
+	// HistoryPerConv adds that many synthetic older messages to each thread,
+	// to exercise paging and the virtualised list.
+	HistoryPerConv int
+	// PairingDelay is how long the fake QR stays up.
+	PairingDelay time.Duration
+	// IncomingEvery, when > 0, makes the fake deliver messages periodically.
+	IncomingEvery time.Duration
+	// Now is the clock. Default: time.Now.
+	Now func() time.Time
+}
+
+// Backend implements port.Backend over a fake.Messenger.
+type Backend struct {
+	opts Options
+	fake *fake.Messenger
+
+	mu        sync.Mutex
+	status    port.Status
+	convs     []domain.Conversation
+	history   map[string][]domain.Message // oldest first: the stand-in cache
+	windows   map[string]*window
+	listeners map[int]port.Listener
+	nextLID   int
+
+	done chan struct{}
+	wg   sync.WaitGroup
+}
+
+var _ port.Backend = (*Backend)(nil)
+
+// New starts a preview backend. Call Close when done.
+func New(opts Options) *Backend {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	b := &Backend{
+		opts: opts,
+		fake: fake.New(fake.Options{
+			Paired:        opts.Paired,
+			Now:           opts.Now,
+			PairingDelay:  opts.PairingDelay,
+			IncomingEvery: opts.IncomingEvery,
+		}),
+		status:    port.Status{State: domain.StateUnpaired, Paired: opts.Paired},
+		history:   map[string][]domain.Message{},
+		windows:   map[string]*window{},
+		listeners: map[int]port.Listener{},
+		done:      make(chan struct{}),
+	}
+	b.wg.Add(1)
+	go b.drainEvents()
+	if opts.Paired {
+		b.status.State = domain.StateConnecting
+		b.goConnect()
+	}
+	return b
+}
+
+// Close stops the fake and waits for background work.
+func (b *Backend) Close() error {
+	select {
+	case <-b.done:
+		return nil
+	default:
+	}
+	close(b.done)
+	err := b.fake.Close()
+	b.wg.Wait()
+	return err
+}
+
+// Status implements port.Backend.
+func (b *Backend) Status() port.Status {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.status
+	s.Banners = append([]port.Banner(nil), b.status.Banners...)
+	return s
+}
+
+// Conversations implements port.Backend.
+func (b *Backend) Conversations() []domain.Conversation {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]domain.Conversation, len(b.convs))
+	for i, c := range b.convs {
+		out[i] = c
+		out[i].Participants = append([]domain.Participant(nil), c.Participants...)
+	}
+	return out
+}
+
+// Subscribe implements port.Backend.
+func (b *Backend) Subscribe(l port.Listener) func() {
+	b.mu.Lock()
+	id := b.nextLID
+	b.nextLID++
+	b.listeners[id] = l
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		delete(b.listeners, id)
+		b.mu.Unlock()
+	}
+}
+
+// notify calls every listener. Call it without holding mu.
+func (b *Backend) notify(changes ...port.Change) {
+	b.mu.Lock()
+	ls := make([]port.Listener, 0, len(b.listeners))
+	for _, l := range b.listeners {
+		ls = append(ls, l)
+	}
+	b.mu.Unlock()
+	for _, c := range changes {
+		for _, l := range ls {
+			l(c)
+		}
+	}
+}
+
+// goRun runs fn on a tracked goroutine with a bounded context.
+func (b *Backend) goRun(fn func(ctx context.Context)) {
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+		go func() {
+			select {
+			case <-b.done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		fn(ctx)
+	}()
+}

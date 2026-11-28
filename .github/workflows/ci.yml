@@ -1,0 +1,83 @@
+# Continuous integration. Also called by release.yml, so a release re-runs every gate.
+# Not active until the repository is pushed to GitHub (ticket #15).
+# Every `uses:` is pinned to a full commit SHA; the comment names the tag it came from.
+# To bump one: resolve the new tag to a commit (gh api repos/<owner>/<repo>/commits/<tag> --jq .sha).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+# No token permissions by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Install Fyne build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-build-deps.sh xvfb
+      - name: gofmt
+        run: |
+          files="$(gofmt -l cmd internal)"
+          if [[ -n "$files" ]]; then
+            echo "gofmt needed on:"
+            echo "$files"
+            exit 1
+          fi
+      - name: Vet
+        run: make vet
+      - name: Forbidden patterns
+        run: make check-rules
+      - name: Test (Linux, under xvfb for the UI tests)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a make test
+      - name: Test (macOS)
+        if: runner.os == 'macOS'
+        run: make test
+      - name: Release build compiles
+        run: make release BINARY="$RUNNER_TEMP/messages-native"
+
+  security:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks scans the whole history
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+      - name: Install Fyne build dependencies
+        run: scripts/install-linux-build-deps.sh
+      - name: govulncheck (a reachable finding fails the job)
+        run: make vuln
+      - name: gitleaks
+        run: make secrets
