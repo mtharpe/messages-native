@@ -26,6 +26,14 @@ type conversationRecord struct {
 	LastActivity int64               `json:"t"` // Unix nanoseconds
 	Preview      string              `json:"v,omitempty"`
 	Unread       bool                `json:"u,omitempty"`
+	Pinned       bool                `json:"pn,omitempty"`
+}
+
+// pinRecord is a local pin override (ADR §12), sealed like everything else.
+type pinRecord struct {
+	ConvID string `json:"c"`
+	Pin    bool   `json:"p"`
+	At     int64  `json:"t"` // Unix nanoseconds
 }
 
 type messageRecord struct {
@@ -53,7 +61,7 @@ type outboxRecord struct {
 func fromConversation(c domain.Conversation) conversationRecord {
 	r := conversationRecord{
 		ID: c.ID, Name: c.Name, IsGroup: c.IsGroup, LastActivity: unixNano(c.LastActivity),
-		Preview: c.Preview, Unread: c.Unread,
+		Preview: c.Preview, Unread: c.Unread, Pinned: c.Pinned,
 	}
 	for _, p := range c.Participants {
 		r.Participants = append(r.Participants, participantRecord{ID: p.ID, Name: p.Name, IsMe: p.IsMe})
@@ -64,7 +72,7 @@ func fromConversation(c domain.Conversation) conversationRecord {
 func (r conversationRecord) domain() domain.Conversation {
 	c := domain.Conversation{
 		ID: r.ID, Name: r.Name, IsGroup: r.IsGroup, LastActivity: fromUnixNano(r.LastActivity),
-		Preview: r.Preview, Unread: r.Unread,
+		Preview: r.Preview, Unread: r.Unread, Pinned: r.Pinned,
 	}
 	for _, p := range r.Participants {
 		c.Participants = append(c.Participants, domain.Participant{ID: p.ID, Name: p.Name, IsMe: p.IsMe})

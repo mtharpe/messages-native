@@ -120,6 +120,7 @@ func (c *Controller) sync() {
 	if err == nil && len(convs) > 0 {
 		_ = c.cache().UpsertConversations(convs)
 		c.window.UpsertConversations(slices.Clone(convs))
+		c.dropAgreedOverrides(convs)
 		c.notify(listChanged)
 	}
 	if open := c.openConversation(); open != "" && c.window.Loaded(open) {

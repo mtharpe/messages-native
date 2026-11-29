@@ -260,6 +260,7 @@ func TestCanaryScanOfCacheDirectory(t *testing.T) {
 	tmp := domain.NewTmpID()
 	must(t, s.EnqueueOutbox(domain.OutboxItem{ID: canaryID + "-o", ConvID: canaryID, Text: canaryBody, TmpID: tmp, PairingHash: "h"}))
 	must(t, s.BindPhone(canaryPhone))
+	must(t, s.SetPinOverride(canaryID, PinLocal, base))
 	scanDir(t, dir, canaryBody, canaryPhone, canaryID, "CANARY-NAME", tmp)
 
 	must(t, s.DeleteMessage(canaryID, m.ID))
@@ -483,4 +484,33 @@ func TestRepeatedPanicLaunchesWipe(t *testing.T) {
 	if _, err := Open(dir, key); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("after 3 panicking launches: got %v, want ErrCorrupt", err)
 	}
+}
+
+// A damaged pin override is dropped on read, the others kept (code review L3).
+func TestDamagedPinOverrideIsDropped(t *testing.T) {
+	dir, key := t.TempDir(), testKey(t)
+	s, err := Open(dir, key)
+	must(t, err)
+	must(t, s.SetPinOverride("a", PinLocal, base))
+	must(t, s.SetPinOverride("b", PinLocal, base))
+	bs := s.(*boltStore)
+	victim := bs.pinKey("a")
+	must(t, s.Close())
+	db, err := bolt.Open(cacheFile(dir), fileMode, nil)
+	must(t, err)
+	must(t, db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketMeta).Put(victim, []byte("not a sealed value at all"))
+	}))
+	must(t, db.Close())
+	s = openTestStore(t, dir, key)
+	pins, err := s.PinOverrides()
+	if err != nil || len(pins) != 1 || pins[0].ConvID != "b" {
+		t.Fatalf("pins %+v %v, want only b", pins, err)
+	}
+	must(t, s.(*boltStore).db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketMeta).Get(victim) != nil {
+			t.Error("damaged override left in place")
+		}
+		return nil
+	}))
 }

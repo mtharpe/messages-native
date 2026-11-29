@@ -75,7 +75,7 @@ func (c *Controller) bindPhone() bool {
 	c.phoneID = id
 	c.mu.Unlock()
 	if err := c.cache().BindPhone(id); errors.Is(err, cache.ErrPhoneChanged) {
-		c.wipeCache()
+		c.wipeCache(true)
 		_ = c.cache().BindPhone(id)
 		c.notify(listChanged)
 	}
@@ -85,6 +85,10 @@ func (c *Controller) bindPhone() bool {
 // dropCorruptSession deletes a session that cannot be parsed (R-KC-6).
 func (c *Controller) dropCorruptSession() {
 	c.deleteSession()
+	// Unpaired now: close the disk cache (L5) but keep the file. A corrupt
+	// session is no wipe trigger, and the same phone re-pairing gets it back.
+	c.useUnpairedMemory()
+	c.window.Clear()
 	c.mu.Lock()
 	c.status.Paired, c.status.State, c.status.Cause = false, domain.StateUnpaired, domain.CauseNone
 	c.phoneID = ""

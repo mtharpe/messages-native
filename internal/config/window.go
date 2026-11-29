@@ -14,6 +14,8 @@ const (
 	SyncConversations = 25
 	// PrefetchConversations is how many recent threads a reconnect prefetches.
 	PrefetchConversations = 10
+	// MaxPinned is the size of the pinned header (ADR §12).
+	MaxPinned = 6
 	// MemoryLimitBytes is the soft limit given to debug.SetMemoryLimit.
 	MemoryLimitBytes = 100 << 20
 )

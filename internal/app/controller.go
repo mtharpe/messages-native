@@ -42,15 +42,16 @@ type Controller struct {
 	reconnect    *time.Timer
 	listeners    map[int]view.Listener
 	nextListen   int
-	pending      map[string]bool      // outbox tmp IDs, see outbox_count.go
-	closing      bool                 // set under mu by Close; goWork then refuses
-	loopDone     chan struct{}        // closed when the event loop has drained Events
-	saveMu       sync.Mutex           // serialises session saves
-	draining     bool                 // an outbox drain is running
-	retries      map[string]int       // refused sends per tmp ID (this launch)
-	lane         []func()             // outbox jobs in order, see lane.go
-	grace        time.Duration        // wait before resolving a timed-out send
-	unknownSince map[string]time.Time // timed-out sends of this launch, see inGrace
+	pending      map[string]bool              // outbox tmp IDs, see outbox_count.go
+	pins         map[string]cache.PinOverride // local pin overrides, see pins.go
+	closing      bool                         // set under mu by Close; goWork then refuses
+	loopDone     chan struct{}                // closed when the event loop has drained Events
+	saveMu       sync.Mutex                   // serialises session saves
+	draining     bool                         // an outbox drain is running
+	retries      map[string]int               // refused sends per tmp ID (this launch)
+	lane         []func()                     // outbox jobs in order, see lane.go
+	grace        time.Duration                // wait before resolving a timed-out send
+	unknownSince map[string]time.Time         // timed-out sends of this launch, see inGrace
 	laneRunning  bool
 }
 

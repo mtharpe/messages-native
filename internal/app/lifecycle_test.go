@@ -1,14 +1,17 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"messages-native/internal/app/view"
+	"messages-native/internal/config"
 	"messages-native/internal/domain"
 	"messages-native/internal/session"
 )
@@ -76,8 +79,8 @@ func TestLogoutWhenKeyShredFails(t *testing.T) {
 	c.Logout()
 	assertWiped(t, h)
 	st := c.Status()
-	if !st.HasBanner(view.BannerCacheKeyDeleteFailed) || !st.HasBanner(view.BannerCacheMemoryOnly) {
-		t.Fatalf("banners %v, want key-delete-failed and memory-only", st.Banners)
+	if !st.HasBanner(view.BannerCacheKeyDeleteFailed) {
+		t.Fatalf("banners %v, want key-delete-failed", st.Banners)
 	}
 	if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("cache directory survived")
@@ -256,4 +259,39 @@ func TestLogoutThenCloseNeverResaves(t *testing.T) {
 	if deletes == 0 || saves != savesBefore || h.secrets.saved() != nil {
 		t.Fatalf("saves %d→%d, deletes %d, saved=%v: the session came back", savesBefore, saves, deletes, h.secrets.saved() != nil)
 	}
+}
+
+// Code review M1 (#22): a corrupt session dropped while paired closes the
+// disk cache but keeps the file; re-pairing reopens it (no memory banner,
+// the cached list is back) instead of failing on the old file lock.
+func TestRepairAfterCorruptSessionReopensDiskCache(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	want := len(c.Conversations())
+	before := c.cache()
+	corrupt := domain.ErrSessionCorrupt
+	h.spy.connectErr.Store(&corrupt)
+	c.Reconnect()
+	eventually(t, "session dropped", func() bool { return !c.Status().Paired })
+	if _, err := os.Stat(filepath.Join(h.dir, config.CacheFileName)); err != nil {
+		t.Fatal("dropping a corrupt session deleted the cache file")
+	}
+	h.spy.connectErr.Store(nil)
+	block := make(chan struct{})
+	h.spy.gate.Store(&block) // keep the sync away: the list must come from the file
+	defer close(block)
+	updates, err := c.StartPairing(context.Background())
+	must(t, err)
+	for range updates {
+	}
+	eventually(t, "re-paired on a NEW disk store", func() bool {
+		st := c.Status()
+		now, onDisk := c.cache().(loggingStore)
+		return st.Paired && onDisk && now != before && !st.HasBanner(view.BannerCacheMemoryOnly)
+	})
+	eventually(t, "cached list back", func() bool {
+		convs, err := c.cache().Conversations(200)
+		return err == nil && len(convs) == want
+	})
 }

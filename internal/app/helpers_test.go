@@ -144,6 +144,7 @@ type spyMessenger struct {
 	blockList                 chan struct{}                 // ListConversations waits on it when set
 	sendHook                  atomic.Pointer[error]         // when set, SendText returns it without sending
 	gate                      atomic.Pointer[chan struct{}] // like blockList, switchable at runtime
+	connectErr                atomic.Pointer[error]         // when set, Connect returns it
 }
 
 func (m *spyMessenger) SendText(ctx context.Context, convID, tmpID, text string) error {
@@ -164,6 +165,9 @@ func (m *spyMessenger) gateCh() chan struct{} {
 
 func (m *spyMessenger) Connect(ctx context.Context) error {
 	m.connects.Add(1)
+	if p := m.connectErr.Load(); p != nil {
+		return *p
+	}
 	return m.Messenger.Connect(ctx)
 }
 

@@ -377,3 +377,64 @@ func tmpOf(c *Controller, convID, text string) string {
 	}
 	return ""
 }
+
+// #19: a send left by a crash (Attempts > 0 in the outbox at launch) shows
+// Not confirmed at once, before any network, and is never sent automatically.
+func TestCrashLeftoverIsUnconfirmedAtLaunch(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	tmp := domain.NewTmpID()
+	item := domain.OutboxItem{ID: tmp, ConvID: id, Text: "mid-crash", CreatedAt: c.deps.Now(), TmpID: tmp, PairingHash: fake.PhoneID, Attempts: 1}
+	goOffline(t, h)
+	must(t, c.cache().EnqueueOutbox(item))
+	must(t, c.cache().UpsertMessages(id, []domain.Message{outgoing(item, domain.StatusSending)}))
+	h.stop()
+
+	block := make(chan struct{})
+	h.newSpy = func(paired bool) *spyMessenger {
+		return &spyMessenger{Messenger: fake.New(fake.Options{Paired: paired}), blockList: block}
+	}
+	c = h.start() // Start is synchronous: checked before any Ready
+	defer close(block)
+	m, ok, err := c.cache().Message(id, tmp)
+	if err != nil || !ok || m.Status != domain.StatusUnconfirmed {
+		t.Fatalf("crash leftover at launch: %+v ok=%v err=%v, want Unconfirmed", m, ok, err)
+	}
+	if c.PendingOutbox() != 1 {
+		t.Fatal("the leftover must stay for the user")
+	}
+}
+
+// #19: an Unconfirmed item is re-checked by tmp ID on later reconnects, so the
+// history can confirm it (found: done, never re-sent); not found: it stays
+// Unconfirmed and is never sent.
+func TestUnconfirmedResolvedByHistoryOnReconnect(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	id := openThread(t, c)
+	sentTmp, lostTmp := domain.NewTmpID(), domain.NewTmpID()
+	must(t, h.spy.Messenger.SendText(context.Background(), id, sentTmp, "arrived late"))
+	goOffline(t, h)
+	now := c.deps.Now()
+	for tmp, text := range map[string]string{sentTmp: "arrived late", lostTmp: "really lost"} {
+		item := domain.OutboxItem{ID: tmp, ConvID: id, Text: text, CreatedAt: now, TmpID: tmp, PairingHash: fake.PhoneID, Attempts: 1}
+		must(t, c.cache().EnqueueOutbox(item))
+		must(t, c.cache().UpsertMessages(id, []domain.Message{outgoing(item, domain.StatusUnconfirmed)}))
+		c.addPending(tmp)
+	}
+	goOnline(h)
+	eventually(t, "history confirms the late one", func() bool {
+		_, stillQueued := func() (domain.OutboxItem, bool) { return c.findOutbox(id, sentTmp) }()
+		return !stillQueued
+	})
+	lost, ok, _ := c.cache().Message(id, lostTmp)
+	if !ok || lost.Status != domain.StatusUnconfirmed || c.PendingOutbox() != 1 {
+		t.Fatalf("not-found item: %+v, pending %d: want Unconfirmed and 1", lost, c.PendingOutbox())
+	}
+	if phoneHas(t, h, id, "arrived late") != 1 || phoneHas(t, h, id, "really lost") != 0 {
+		t.Fatal("an Unconfirmed item was sent automatically")
+	}
+}

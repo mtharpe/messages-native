@@ -29,19 +29,21 @@ var factories = map[string]storeFactory{"memory": memoryFactory, "bolt": boltFac
 // TestStoreContract runs the same behaviour checks on both implementations.
 func TestStoreContract(t *testing.T) {
 	cases := map[string]func(*testing.T, storeFactory){
-		"conversations sorted and limited": testConversations,
-		"messages paged newest first":      testPaging,
-		"paging ties on one timestamp":     testPagingTies,
-		"newer pages oldest first":         testNewer,
-		"message by ID":                    testMessageByID,
-		"upsert by ID":                     testUpsertByID,
-		"tmp ID replacement":               testReplaceTmpID,
-		"delete message":                   testDeleteMessage,
-		"outbox FIFO and replace":          testOutbox,
-		"phone binding":                    testBindPhone,
-		"input validation":                 testValidation,
-		"eviction caps":                    testEvictionCaps,
-		"closed store":                     testClosed,
+		"conversations sorted and limited":   testConversations,
+		"messages paged newest first":        testPaging,
+		"paging ties on one timestamp":       testPagingTies,
+		"newer pages oldest first":           testNewer,
+		"message by ID":                      testMessageByID,
+		"pin overrides":                      testPinOverrides,
+		"evicted conversation drops its pin": testPinFollowsEviction,
+		"upsert by ID":                       testUpsertByID,
+		"tmp ID replacement":                 testReplaceTmpID,
+		"delete message":                     testDeleteMessage,
+		"outbox FIFO and replace":            testOutbox,
+		"phone binding":                      testBindPhone,
+		"input validation":                   testValidation,
+		"eviction caps":                      testEvictionCaps,
+		"closed store":                       testClosed,
 	}
 	for storeName, factory := range factories {
 		for name, run := range cases {
@@ -228,6 +230,50 @@ func testMessageByID(t *testing.T, f storeFactory) {
 	}
 	if _, ok, _ := s.Message("other", msg("c", 1).ID); ok {
 		t.Fatal("message found in another conversation")
+	}
+}
+
+func testPinOverrides(t *testing.T, f storeFactory) {
+	s := f(t, defaultCaps())
+	c := conv("pinned-on-phone", 1)
+	c.Pinned = true
+	must(t, s.UpsertConversations([]domain.Conversation{c}))
+	got, err := s.Conversations(10)
+	if err != nil || len(got) != 1 || !got[0].Pinned {
+		t.Fatalf("Pinned did not round-trip: %+v %v", got, err)
+	}
+	must(t, s.SetPinOverride("a", PinLocal, base))
+	must(t, s.SetPinOverride("b", UnpinLocal, base.Add(time.Minute)))
+	must(t, s.SetPinOverride("a", PinLocal, base.Add(time.Hour))) // replaces
+	must(t, s.SetPinOverride("c", PinInherit, base))              // no-op
+	pins, err := s.PinOverrides()
+	must(t, err)
+	byID := map[string]PinOverride{}
+	for _, p := range pins {
+		byID[p.ConvID] = p
+	}
+	if len(byID) != 2 || byID["a"].State != PinLocal || !byID["a"].At.Equal(base.Add(time.Hour)) || byID["b"].State != UnpinLocal {
+		t.Fatalf("overrides %+v", pins)
+	}
+	must(t, s.SetPinOverride("a", PinInherit, base))
+	pins, err = s.PinOverrides()
+	if err != nil || len(pins) != 1 || pins[0].ConvID != "b" {
+		t.Fatalf("after inherit: %+v %v", pins, err)
+	}
+	if err := s.SetPinOverride("", PinLocal, base); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("empty ID: %v", err)
+	}
+}
+
+func testPinFollowsEviction(t *testing.T, f storeFactory) {
+	s := f(t, caps{conversations: 1, perConversation: 10, bytes: 1 << 30})
+	must(t, s.UpsertConversations([]domain.Conversation{conv("old", 1), conv("new", 2)}))
+	must(t, s.SetPinOverride("old", PinLocal, base))
+	must(t, s.SetPinOverride("new", PinLocal, base))
+	must(t, s.Maintain()) // evicts "old"
+	pins, err := s.PinOverrides()
+	if err != nil || len(pins) != 1 || pins[0].ConvID != "new" {
+		t.Fatalf("pins after eviction: %+v %v, want only new", pins, err)
 	}
 }
 

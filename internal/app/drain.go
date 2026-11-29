@@ -45,8 +45,11 @@ func (c *Controller) drainOutbox() {
 		if !c.isReady() || c.ctx.Err() != nil {
 			return
 		}
-		if c.waitsForUser(item) {
-			held[item.ConvID] = true
+		if st, waits := c.userState(item); waits {
+			if st == domain.StatusUnconfirmed && c.resolveUnknown(item, fetched) {
+				continue // the history confirmed it; never sent again
+			}
+			held[item.ConvID] = true // only the user's Resend or Delete
 			continue
 		}
 		switch { // only the send branch is held: the others never send
@@ -76,11 +79,40 @@ func (c *Controller) drainOutbox() {
 	}
 }
 
-// waitsForUser reports an item whose message is Failed or Unconfirmed: only
-// the user's Resend sends it.
-func (c *Controller) waitsForUser(item domain.OutboxItem) bool {
+// userState reports whether an item waits for the user (Failed or
+// Unconfirmed: only an explicit Resend sends it) and which of the two. An
+// Unconfirmed item is still looked up by tmp ID on every Ready, so the
+// history can confirm it later (ADR §11.5); it is never sent automatically.
+// One older than the newest page the lookup reads can never be confirmed
+// that way and stays Unconfirmed until the user acts: the safe direction.
+func (c *Controller) userState(item domain.OutboxItem) (domain.MessageStatus, bool) {
 	m, ok, err := c.cache().Message(item.ConvID, item.TmpID)
-	return err == nil && ok && (m.Status == domain.StatusFailed || m.Status == domain.StatusUnconfirmed)
+	if err != nil || !ok {
+		return 0, false
+	}
+	waits := m.Status == domain.StatusFailed || m.Status == domain.StatusUnconfirmed
+	return m.Status, waits
+}
+
+// markCrashLeftovers runs at launch: an item already attempted by an earlier
+// run (Attempts > 0) has an unknown outcome, so it shows Not confirmed right
+// away instead of a stale "Sending"; the next Ready checks it by tmp ID.
+func (c *Controller) markCrashLeftovers() {
+	items, err := c.cache().Outbox()
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		if st, waits := c.userState(item); item.Attempts == 0 || (waits && st == domain.StatusFailed) {
+			continue
+		}
+		m := outgoing(item, domain.StatusUnconfirmed)
+		if cached, ok, err := c.cache().Message(item.ConvID, item.TmpID); err == nil && ok {
+			m = cached
+			m.Status = domain.StatusUnconfirmed
+		}
+		_ = c.cache().UpsertMessages(item.ConvID, []domain.Message{m})
+	}
 }
 
 // inGrace reports a send that timed out during this launch and is still in

@@ -22,6 +22,7 @@ type memoryStore struct {
 	phone    *[sha256.Size]byte
 	writes   int
 	limits   caps // eviction caps; tests lower them
+	pins     map[string]PinOverride
 }
 
 // NewMemory returns an empty in-memory Store.
@@ -30,6 +31,7 @@ func NewMemory() Store {
 		convs:    map[string]domain.Conversation{},
 		messages: map[string]map[string]domain.Message{},
 		limits:   defaultCaps(),
+		pins:     map[string]PinOverride{},
 	}
 }
 
@@ -234,6 +236,37 @@ func (s *memoryStore) RemoveOutbox(id string) error {
 	return nil
 }
 
+func (s *memoryStore) PinOverrides() ([]PinOverride, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make([]PinOverride, 0, len(s.pins))
+	for _, p := range s.pins {
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (s *memoryStore) SetPinOverride(convID string, state PinState, at time.Time) error {
+	if err := checkID("conversation ID", convID); err != nil {
+		return err
+	}
+	if state != PinInherit && state != PinLocal && state != UnpinLocal {
+		return invalid("pin state")
+	}
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if state == PinInherit {
+		delete(s.pins, convID)
+		return nil
+	}
+	s.pins[convID] = PinOverride{ConvID: convID, State: state, At: at}
+	return nil
+}
+
 func (s *memoryStore) BindPhone(phoneDeviceID string) error {
 	if err := checkID("phone device ID", phoneDeviceID); err != nil {
 		return err
@@ -268,6 +301,7 @@ func (s *memoryStore) evict() {
 	for _, id := range plan.conversations {
 		delete(s.convs, id)
 		delete(s.messages, id)
+		delete(s.pins, id) // an override follows its conversation out
 	}
 	for convID, ids := range plan.messages {
 		for _, id := range ids {
@@ -302,7 +336,7 @@ func (s *memoryStore) threadView(convID string, lastActivity time.Time) threadVi
 func (s *memoryStore) Wipe() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.convs, s.messages, s.outbox, s.phone = nil, nil, nil, nil
+	s.convs, s.messages, s.outbox, s.phone, s.pins = nil, nil, nil, nil, nil
 	s.closed = true
 	return nil
 }

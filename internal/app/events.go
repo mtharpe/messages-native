@@ -73,6 +73,7 @@ func (c *Controller) onConversation(conv domain.Conversation) {
 	}
 	_ = c.cache().UpsertConversations([]domain.Conversation{conv})
 	c.window.UpsertConversations([]domain.Conversation{conv})
+	c.dropAgreedOverrides([]domain.Conversation{conv})
 	c.notify(listChanged)
 }
 

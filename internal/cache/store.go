@@ -1,6 +1,10 @@
 package cache
 
-import "messages-native/internal/domain"
+import (
+	"time"
+
+	"messages-native/internal/domain"
+)
 
 // Store is the message cache contract (docs/architecture.md §6). Both the
 // bbolt store and the memory store implement it, and pass the same tests.
@@ -45,6 +49,10 @@ type Store interface {
 	Outbox() ([]domain.OutboxItem, error)
 	// RemoveOutbox removes one item; a missing one is not an error.
 	RemoveOutbox(id string) error
+	// PinOverrides returns the local pin overrides (ADR §12), any order.
+	PinOverrides() ([]PinOverride, error)
+	// SetPinOverride records an override; Inherit removes it.
+	SetPinOverride(convID string, state PinState, at time.Time) error
 	// BindPhone ties the cache to the paired phone. The first call records it;
 	// a later call with another device ID returns ErrPhoneChanged and writes
 	// nothing, and the caller must shred the key and wipe (R-CA-9).

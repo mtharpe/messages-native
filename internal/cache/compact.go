@@ -51,6 +51,9 @@ func (s *boltStore) evict() (err error) {
 		if err := s.applyEviction(tx, plan); err != nil {
 			return err
 		}
+		if err := s.dropOrphanPins(tx); err != nil {
+			return err
+		}
 		if err := s.dropDanglingIndex(tx); err != nil {
 			return err
 		}

@@ -49,6 +49,8 @@ func (c *Controller) onPaired() {
 	c.setPaired(true)
 	c.setBanner(view.BannerUnpairFailed, false)
 	c.goWork(func() {
+		c.openCache() // the disk cache starts with the pairing (L5)
+		c.loadPending()
 		if c.bindPhone() {
 			c.connect()
 		}

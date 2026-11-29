@@ -19,4 +19,7 @@ type Conversation struct {
 	// Preview is the text of the latest message, for the conversation list.
 	Preview string
 	Unread  bool
+	// Pinned mirrors the phone's pin (read-only: libgm cannot change it).
+	// Desktop pins are local overrides kept by the app (ADR §12).
+	Pinned bool
 }

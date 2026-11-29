@@ -15,14 +15,27 @@ import (
 //   - key ErrCorrupt, or Open ErrCorrupt: shred the key, wipe, start empty;
 //   - Open ErrCacheUnavailable (second instance, disk full, I/O): memory.
 func (c *Controller) openCache() {
+	c.swapStore(cache.NewMemory()) // release bbolt's file lock before reopening
 	store, ok := c.tryOpenCache()
 	if !ok {
 		store = cache.NewMemory()
 	}
-	c.mu.Lock()
-	c.store = store
-	c.mu.Unlock()
+	c.swapStore(store)
 	c.setBanner(view.BannerCacheMemoryOnly, !ok)
+}
+
+// swapStore installs next and closes the store it replaces (its file lock,
+// fd and mmap). A caller still holding the old store gets ErrClosed, which
+// every call site already treats as "skip".
+func (c *Controller) swapStore(next cache.Store) {
+	c.mu.Lock()
+	old := c.store
+	c.store = next
+	c.mu.Unlock()
+	if old != nil {
+		_ = old.Close() // ErrClosed after a Wipe is fine
+	}
+	c.loadPins() // overrides live in the cache: they follow it (ADR §12)
 }
 
 func (c *Controller) tryOpenCache() (cache.Store, bool) {
@@ -102,10 +115,18 @@ func (c *Controller) dir() (string, error) {
 
 // useMemoryCache switches to the in-memory cache for the rest of this launch.
 func (c *Controller) useMemoryCache() {
-	c.mu.Lock()
-	c.store = cache.NewMemory()
-	c.mu.Unlock()
+	c.swapStore(cache.NewMemory())
 	c.setBanner(view.BannerCacheMemoryOnly, true)
+}
+
+// useUnpairedMemory keeps the cache in memory while unpaired: no cache key is
+// created in the keychain and no cache file is written before the user
+// pairs (consent), and none is left after a logout (security L5). Nothing
+// is lost: the disk cache opens on the next pairing. No banner: there is
+// nothing the user could have saved.
+func (c *Controller) useUnpairedMemory() {
+	c.swapStore(cache.NewMemory())
+	c.setBanner(view.BannerCacheMemoryOnly, false)
 }
 
 // wipeDir is cache.WipeDir, named for the wipe call sites.

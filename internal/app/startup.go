@@ -16,9 +16,14 @@ import (
 // was given at pairing). Nothing touches the network without a session.
 func (c *Controller) Start() {
 	blob, paired := c.loadSession()
-	c.openCache()
+	if paired {
+		c.openCache()
+	} else {
+		c.useUnpairedMemory() // no keychain or disk write before consent (L5)
+	}
 	c.loadCachedList()
 	c.loadPending()
+	c.markCrashLeftovers()
 
 	c.messenger = c.deps.NewMessenger(blob)
 	clear(blob) // best effort, R-PR-2

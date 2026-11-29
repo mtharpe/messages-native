@@ -31,7 +31,7 @@ func (c *Controller) Logout() {
 // session; the next sync rebuilds it (ADR §11.6).
 func (c *Controller) ClearCache() {
 	c.goWork(func() {
-		c.wipeCache()
+		c.wipeCache(c.isPaired()) // unpaired: wipe, but create nothing (L5)
 		c.mu.Lock()
 		id := c.phoneID
 		c.mu.Unlock()
@@ -49,7 +49,7 @@ func (c *Controller) ClearCache() {
 // cause stays on the Unpaired state until the next Connect click: CauseAuth
 // after a fatal error ("you were signed out"), CauseNone after a logout.
 func (c *Controller) wipeAll(cause domain.ConnCause) {
-	c.wipeCache()
+	c.wipeCache(false) // unpaired from here: memory only
 	c.deleteSession()
 	c.mu.Lock()
 	c.status.Paired, c.status.State, c.status.Cause = false, domain.StateUnpaired, cause
@@ -62,7 +62,7 @@ func (c *Controller) wipeAll(cause domain.ConnCause) {
 // wipeCache shreds the key FIRST, then deletes the cache, then opens a fresh
 // one (a new key) so the app keeps caching. A failed shred is reported with a
 // banner and the wipe still runs (R-CA-7). The RAM window is emptied too.
-func (c *Controller) wipeCache() {
+func (c *Controller) wipeCache(reopen bool) {
 	keyErr := c.deps.CacheKeys.Delete()
 	c.setBanner(view.BannerCacheKeyDeleteFailed, keyErr != nil)
 	if s := c.cache(); s != nil {
@@ -72,9 +72,12 @@ func (c *Controller) wipeCache() {
 		_ = wipeDir(dir) // also when the store was in memory mode
 	}
 	c.window.Clear()
-	if keyErr == nil {
+	switch {
+	case !reopen:
+		c.useUnpairedMemory() // logout leaves no key and no file behind (L5)
+	case keyErr == nil:
 		c.openCache()
-	} else {
+	default:
 		c.useMemoryCache() // never seal new data under a key that should be gone
 	}
 	c.loadPending() // the outbox went with the cache

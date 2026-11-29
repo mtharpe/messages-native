@@ -129,9 +129,13 @@ func TestCacheKeyUnavailableIsMemoryModeAndKeepsFile(t *testing.T) {
 func TestCacheKeyGoneWithFileWipes(t *testing.T) {
 	h := newHarness(t)
 	seedCache(t, h)
-	h.keys.key = nil // the key is definitely gone
-	h.secrets.blob = nil
-	c := h.start()
+	h.keys.key = nil // the key is definitely gone (the session is kept: paired)
+	block := make(chan struct{})
+	h.newSpy = func(paired bool) *spyMessenger {
+		return &spyMessenger{Messenger: fake.New(fake.Options{Paired: paired}), blockList: block}
+	}
+	c := h.start() // the sync is blocked: what we see comes from the cache
+	defer close(block)
 	if c.Status().HasBanner(view.BannerCacheMemoryOnly) {
 		t.Fatal("memory mode after a definite key loss; want a fresh cache")
 	}
@@ -166,5 +170,45 @@ func TestCacheUnavailableNeverWipes(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(h.dir, config.CacheFileName))
 	if !bytes.Equal(before, after) {
 		t.Fatal("cache.db changed although the cache was only unavailable")
+	}
+}
+
+// Security L5: before pairing (consent) the app creates no cache key and
+// writes no cache file; pairing creates both; logout leaves neither.
+func TestDiskCacheOnlyWhilePaired(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("an unpaired launch created the cache directory")
+	}
+	h.keys.mu.Lock()
+	created := h.keys.key != nil
+	h.keys.mu.Unlock()
+	if created || c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatalf("unpaired launch: key created=%v, memory banner=%v", created, c.Status().HasBanner(view.BannerCacheMemoryOnly))
+	}
+
+	h.pair()
+	if _, err := os.Stat(filepath.Join(h.dir, config.CacheFileName)); err != nil {
+		t.Fatal("pairing did not create the cache file")
+	}
+	h.keys.mu.Lock()
+	created = h.keys.key != nil
+	h.keys.mu.Unlock()
+	if !created {
+		t.Fatal("pairing did not create the cache key")
+	}
+
+	c.Logout()
+	eventually(t, "logged out", func() bool { return !c.Status().Paired })
+	h.stop()
+	if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("logout left the cache directory behind")
+	}
+	h.keys.mu.Lock()
+	left := h.keys.key != nil
+	h.keys.mu.Unlock()
+	if left {
+		t.Fatal("logout left a cache key behind")
 	}
 }
