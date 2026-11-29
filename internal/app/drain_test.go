@@ -430,9 +430,12 @@ func TestUnconfirmedResolvedByHistoryOnReconnect(t *testing.T) {
 		_, stillQueued := func() (domain.OutboxItem, bool) { return c.findOutbox(id, sentTmp) }()
 		return !stillQueued
 	})
+	// The RAM pending count drops just after the cache write: wait, don't
+	// sample once (slow CI runners).
+	eventually(t, "only the lost one pending", func() bool { return c.PendingOutbox() == 1 })
 	lost, ok, _ := c.cache().Message(id, lostTmp)
-	if !ok || lost.Status != domain.StatusUnconfirmed || c.PendingOutbox() != 1 {
-		t.Fatalf("not-found item: %+v, pending %d: want Unconfirmed and 1", lost, c.PendingOutbox())
+	if !ok || lost.Status != domain.StatusUnconfirmed {
+		t.Fatalf("not-found item: %+v, want Unconfirmed", lost)
 	}
 	if phoneHas(t, h, id, "arrived late") != 1 || phoneHas(t, h, id, "really lost") != 0 {
 		t.Fatal("an Unconfirmed item was sent automatically")

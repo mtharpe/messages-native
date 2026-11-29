@@ -514,3 +514,39 @@ func TestDamagedPinOverrideIsDropped(t *testing.T) {
 		return nil
 	}))
 }
+
+// Code review L2 (#16): an evicted record that does not open leaves no index
+// entry behind (the sweep runs only in that case).
+func TestEvictionSweepsIndexOfUndecryptableRecord(t *testing.T) {
+	dir, key := t.TempDir(), testKey(t)
+	s, err := Open(dir, key)
+	must(t, err)
+	must(t, s.UpsertConversations([]domain.Conversation{conv("c", 1)}))
+	must(t, s.UpsertMessages("c", msgs("c", 4)))
+	bs := s.(*boltStore)
+	oldest := msg("c", 0)
+	rk := bs.recordKey("c", oldest.ID, oldest.Timestamp)
+	ik := bs.msgIndexKey("c", oldest.ID)
+	ck := bs.convKey("c")
+	must(t, s.Close())
+	db, err := bolt.Open(cacheFile(dir), fileMode, nil)
+	must(t, err)
+	must(t, db.Update(func(tx *bolt.Tx) error { // damage the oldest record's value
+		return tx.Bucket(bucketMessages).Bucket(ck).Put(rk, []byte("garbage, not sealed"))
+	}))
+	must(t, db.Close())
+
+	s = openTestStore(t, dir, key)
+	s.(*boltStore).limits = caps{conversations: 10, perConversation: 2, bytes: 1 << 30}
+	must(t, s.Maintain()) // evicts the 2 oldest, one of them undecryptable
+	must(t, s.(*boltStore).db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketMsgIndex).Get(ik) != nil {
+			t.Error("index entry of the undecryptable evicted record left behind")
+		}
+		return nil
+	}))
+	page, err := s.Messages("c", nil, 10)
+	if err != nil || len(page) != 2 {
+		t.Fatalf("kept %d messages (%v), want 2", len(page), err)
+	}
+}

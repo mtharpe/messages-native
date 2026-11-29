@@ -72,10 +72,12 @@ func (s *boltStore) RemoveOutbox(id string) error {
 		if err != nil || key == nil {
 			return err
 		}
-		if err := b.Delete(key); err != nil {
-			return err
-		}
-		return markCompactPending(tx, s.seal)
+		// No compaction mark: an item leaves the outbox when it was sent, and
+		// its text lives on in the message record, so the stale ciphertext
+		// reveals nothing new. Deleting an UNSENT message goes through
+		// DeleteMessage too, which does mark one (R-CA-8). Marking here would
+		// compact the whole file after every send (#16).
+		return b.Delete(key)
 	})
 }
 

@@ -16,6 +16,10 @@ const (
 	CacheSoftCapBytes = 128 << 20
 	// CacheEvictEveryWrites runs eviction in the background after this many writes.
 	CacheEvictEveryWrites = 500
+	// CacheEvictHeadroomPercent: when a cap is exceeded, eviction trims this
+	// much below it, so eviction (and the compaction it triggers) is rare
+	// instead of running for every new message once the cache is full.
+	CacheEvictHeadroomPercent = 10
 	// CacheOpenTimeout bounds the wait for bbolt's file lock; a second
 	// instance holding it means memory mode, never a wipe (security F10).
 	CacheOpenTimeout = time.Second

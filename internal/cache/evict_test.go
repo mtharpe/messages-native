@@ -54,7 +54,12 @@ func TestEvictionSizeCapDropsOldestOfLeastActive(t *testing.T) {
 		cap    int
 		stale  int
 		recent int
-	}{{80, 0, 0}, {79, 1, 0}, {40, 4, 0}, {30, 4, 1}} {
+	}{ // over the cap, it trims to the cap minus 10% headroom
+		{80, 0, 0}, // at the cap: nothing
+		{79, 1, 0}, // target 72
+		{40, 4, 1}, // target 36
+		{30, 4, 2}, // target 27
+	} {
 		plan := planEvictionWith(threads, caps{conversations: 10, perConversation: 100, bytes: tc.cap})
 		if len(plan.messages["stale"]) != tc.stale || len(plan.messages["recent"]) != tc.recent {
 			t.Errorf("cap %d: dropped stale=%d recent=%d, want %d/%d", tc.cap,

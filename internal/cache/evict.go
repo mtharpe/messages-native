@@ -15,6 +15,12 @@ type caps struct {
 	bytes           int
 }
 
+// target is where eviction trims to once a cap is exceeded (headroom).
+func (c caps) target() caps {
+	cut := func(n int) int { return n - n*config.CacheEvictHeadroomPercent/100 }
+	return caps{conversations: cut(c.conversations), perConversation: cut(c.perConversation), bytes: cut(c.bytes)}
+}
+
 func defaultCaps() caps {
 	return caps{
 		conversations:   config.CacheMaxConversations,
@@ -59,11 +65,12 @@ func planEvictionWith(threads []threadView, limit caps) evictionPlan {
 		}
 		return cmp.Compare(a.convID, b.convID)
 	})
+	keep := limit.target()
 	if len(threads) > limit.conversations {
-		for _, t := range threads[limit.conversations:] {
+		for _, t := range threads[keep.conversations:] {
 			plan.conversations = append(plan.conversations, t.convID)
 		}
-		threads = threads[:limit.conversations]
+		threads = threads[:keep.conversations]
 	}
 
 	total := 0
@@ -76,7 +83,8 @@ func planEvictionWith(threads []threadView, limit caps) evictionPlan {
 			}
 			return cmp.Compare(a.id, b.id)
 		})
-		if over := len(msgs) - limit.perConversation; over > 0 {
+		if len(msgs) > limit.perConversation {
+			over := len(msgs) - keep.perConversation
 			for _, m := range msgs[:over] {
 				plan.messages[t.convID] = append(plan.messages[t.convID], m.id)
 			}
@@ -88,9 +96,12 @@ func planEvictionWith(threads []threadView, limit caps) evictionPlan {
 		kept[i] = msgs
 	}
 
-	for i := len(threads) - 1; i >= 0 && total > limit.bytes; i-- {
+	if total <= limit.bytes {
+		return plan
+	}
+	for i := len(threads) - 1; i >= 0 && total > keep.bytes; i-- {
 		msgs := kept[i]
-		for len(msgs) > 0 && total > limit.bytes {
+		for len(msgs) > 0 && total > keep.bytes {
 			plan.messages[threads[i].convID] = append(plan.messages[threads[i].convID], msgs[0].id)
 			total -= msgs[0].size
 			msgs = msgs[1:]

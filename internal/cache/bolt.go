@@ -42,7 +42,10 @@ type boltStore struct {
 	// (a full disk would otherwise recopy the file every 500 writes).
 	compactFailed atomic.Bool
 	// panicked: a panic was recovered during this launch (counted once).
-	panicked   atomic.Bool
+	panicked atomic.Bool
+	// sweepIndex: an evicted record did not open, so its index entry needs
+	// the full sweep (set and cleared inside the eviction transaction).
+	sweepIndex bool
 	background sync.WaitGroup
 }
 

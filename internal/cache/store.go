@@ -47,7 +47,9 @@ type Store interface {
 	EnqueueOutbox(item domain.OutboxItem) error
 	// Outbox returns every queued item in FIFO order.
 	Outbox() ([]domain.OutboxItem, error)
-	// RemoveOutbox removes one item; a missing one is not an error.
+	// RemoveOutbox removes one item; a missing one is not an error. It does
+	// not trigger a compaction (the text is in the message record); to drop
+	// an unsent message for good, also call DeleteMessage.
 	RemoveOutbox(id string) error
 	// PinOverrides returns the local pin overrides (ADR §12), any order.
 	PinOverrides() ([]PinOverride, error)

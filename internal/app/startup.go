@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"runtime/debug"
 	"time"
 
 	"messages-native/internal/app/view"
@@ -84,4 +85,8 @@ func (c *Controller) maintainLater() {
 	if s := c.cache(); s != nil {
 		_ = s.Maintain() // errors surface on the next call (memory mode)
 	}
+	// Maintenance and the first sync leave freed heap behind; give it back
+	// to the OS now instead of waiting for the scavenger (memory budget,
+	// ADR §11.7, #16).
+	debug.FreeOSMemory()
 }
