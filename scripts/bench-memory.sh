@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Memory and cold-start benchmark (ticket #16, docs/benchmarks.md).
+#
+# Measures, on Linux, the real UI over a full encrypted cache
+# (200 conversations x 2,000 messages, tools/membench):
+#   cold   time from exec to the window being mapped / first painted (ms)
+#   idle0  PSS shortly after the first paint
+#   load   peak and settled PSS after opening 10 threads and scrolling
+#   idle   PSS after BENCH_IDLE_SECS with no input
+# Targets (ADR-001 section 0): load <= 150 MB, idle <= 120 MB, paint <= 1 s.
+#
+# Environment:
+#   BENCH_RUNS=3          runs; the report shows the median
+#   BENCH_IDLE_SECS=600   idle wait before the last sample
+#   BENCH_DISPLAY=xvfb    xvfb (software GL, default) or current ($DISPLAY, real GL)
+#   BENCH_THREADS=10      threads opened
+#   BENCH_SCROLL=4000     wheel clicks (up, then down); about 0.28 messages per click, so ~1,100 messages
+#   BENCH_OUT=bench-results   result directory (gitignored)
+#   BENCH_CONVS=200 BENCH_MESSAGES=2000   cache size; use 3 and 50 for the UI/GL floor
+#
+# Needs: xdotool, ImageMagick (import), and xvfb-run for BENCH_DISPLAY=xvfb.
+# Linux only: macOS uses scripts/bench-memory-macos.md (manual, footprint).
+set -euo pipefail
+
+SELF=$(realpath "$0")
+cd "$(dirname "$SELF")/.."
+RUNS=${BENCH_RUNS:-3}
+IDLE_SECS=${BENCH_IDLE_SECS:-600}
+MODE=${BENCH_DISPLAY:-xvfb}
+THREADS=${BENCH_THREADS:-10}
+SCROLL=${BENCH_SCROLL:-4000}
+OUT=${BENCH_OUT:-bench-results}
+CONVS=${BENCH_CONVS:-200}        # seeded conversations (baseline: 3)
+MESSAGES=${BENCH_MESSAGES:-2000} # seeded messages per conversation (baseline: 50)
+BIN=bin/membench
+
+# Layout of the 960x640 window (internal/config WindowWidth/Height) in pixels.
+LIST_X=150          # inside the conversation list
+FIRST_ROW_Y=90      # centre of the first conversation row
+ROW_STEP=78         # distance between conversation rows (measured on the 960x640 window)
+VISIBLE_ROWS=6      # rows fully visible at the start; the rest are reached by wheel-scrolling the list
+LIST_WHEEL=4        # wheel clicks on the list before each of the remaining threads
+THREAD_X=650        # inside the open thread
+THREAD_Y=300
+PAINT_COLOURS=100   # a rendered window has many more unique colours than a blank one
+PANE_GEOMETRY=600x500+340+60 # the thread pane: nearly one colour when empty
+PANE_COLOURS=500    # empty pane measures about 210 (anti-aliased label), an open thread about 950
+PAINT_TIMEOUT_MS=20000
+
+CUR_PID=""
+CUR_DIR=""
+cleanup() {
+  [ -n "$CUR_PID" ] && kill "$CUR_PID" 2>/dev/null
+  [ -n "$CUR_DIR" ] && rm -rf "$CUR_DIR"
+  CUR_PID=""; CUR_DIR=""
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+need() { command -v "$1" >/dev/null || { echo "bench-memory: missing tool: $1" >&2; exit 2; }; }
+
+now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
+
+# pss_kb PID prints "PssKB RssKB PssAnonKB PssFileKB PssShmemKB" (empty if the process is gone).
+pss_kb() {
+  awk '/^Pss:/{p=$2} /^Rss:/{r=$2} /^Pss_Anon:/{a=$2} /^Pss_File:/{f=$2} /^Pss_Shmem:/{m=$2} END{print p, r, a, f, m}' "/proc/$1/smaps_rollup" 2>/dev/null
+}
+
+# sample PID NAME reads PSS into the global SAMPLE_* and fails if the app died.
+sample() {
+  local out
+  out=$(pss_kb "$1") || out=""
+  case $out in ''|' '*) echo "app died during the run, see $OUT/run$RUN_NO.stderr" >&2; return 1;; esac
+  read -r SAMPLE_PSS SAMPLE_RSS SAMPLE_ANON SAMPLE_FILE SAMPLE_SHMEM <<<"$out"
+}
+
+# inner runs ONE benchmark run on the current $DISPLAY and prints one TSV line.
+inner() {
+  RUN_NO=$1
+  local run=$1 dir pid wid t0 t_map t_paint peak=0 cur
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/membench-XXXXXX"); chmod 700 "$dir"
+  CUR_DIR=$dir
+  "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES"
+  sync
+  export LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-}
+  t0=$(now_ms)
+  "$BIN" run -dir "$dir" >/dev/null 2>"$OUT/run$run.stderr" &
+  pid=$!; CUR_PID=$pid
+
+  wid=""
+  while [ -z "$wid" ]; do
+    wid=$(xdotool search --onlyvisible --pid "$pid" --name '^Messages$' 2>/dev/null | head -1 || true)
+    [ $(( $(now_ms) - t0 )) -gt $PAINT_TIMEOUT_MS ] && { echo "no window after ${PAINT_TIMEOUT_MS} ms" >&2; return 1; }
+    kill -0 "$pid" 2>/dev/null || { echo "app exited early, see $OUT/run$run.stderr" >&2; return 1; }
+    sleep 0.02
+  done
+  t_map=$(( $(now_ms) - t0 ))
+  while :; do
+    cur=$(import -window "$wid" -format %k info: 2>/dev/null || echo 0)
+    [ "${cur:-0}" -ge $PAINT_COLOURS ] && break
+    [ $(( $(now_ms) - t0 )) -gt $PAINT_TIMEOUT_MS ] && { echo "window never painted" >&2; return 1; }
+    sleep 0.05
+  done
+  t_paint=$(( $(now_ms) - t0 ))
+  import -window "$wid" "$OUT/run$run-1-painted.png"
+
+  sleep 5; sample "$pid"; idle0=$SAMPLE_PSS
+
+  local X=0 Y=0 k v
+  while IFS="=" read -r k v; do # X= and Y= lines of xdotool's own output, digits only
+    case $k in X|Y) [[ $v =~ ^[0-9]+$ ]] && printf -v "$k" %s "$v";; esac
+  done < <(xdotool getwindowgeometry --shell "$wid")
+  local i y
+  for i in $(seq 0 $((THREADS - 1))); do
+    if [ "$i" -lt "$VISIBLE_ROWS" ]; then
+      y=$((Y + FIRST_ROW_Y + i * ROW_STEP))
+    else # scroll the list, then open the row under the same pixel (a new thread each time)
+      xdotool mousemove $((X + LIST_X)) $((Y + FIRST_ROW_Y + 2 * ROW_STEP)) click --repeat "$LIST_WHEEL" --delay 20 5
+      y=$((Y + FIRST_ROW_Y + 2 * ROW_STEP))
+    fi
+    xdotool mousemove $((X + LIST_X)) "$y" click 1
+    sleep 0.4
+    if [ "$i" -eq 0 ]; then # the load phase is meaningless if a click does not open a thread
+      sleep 1
+      cur=$(import -window "$wid" -crop "${PANE_GEOMETRY}" -format %k info: 2>/dev/null || echo 0)
+      if [ "${cur:-0}" -lt "$PANE_COLOURS" ]; then
+        import -window "$wid" "$OUT/run$run-click-failed.png"
+        echo "the first click did not open a thread (right pane has $cur colours): see $OUT/run$run-click-failed.png" >&2
+        return 1
+      fi
+    fi
+    sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
+  done
+  xdotool mousemove $((X + THREAD_X)) $((Y + THREAD_Y))
+  for dirn in 4 5; do # 4 = wheel up (older messages), 5 = wheel down
+    local left=$SCROLL
+    while [ "$left" -gt 0 ]; do
+      xdotool click --repeat 100 --delay 2 "$dirn"; left=$((left - 100))
+      sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
+    done
+    [ "$dirn" = 4 ] && import -window "$wid" "$OUT/run$run-3-scrolled-to-oldest.png"
+  done
+  import -window "$wid" "$OUT/run$run-2-loaded.png"
+  sleep 3; sample "$pid"; load=$SAMPLE_PSS
+
+  sleep "$IDLE_SECS"; sample "$pid"
+  idle=$SAMPLE_PSS; idle_rss=$SAMPLE_RSS; idle_anon=$SAMPLE_ANON; idle_file=$SAMPLE_FILE; idle_shmem=$SAMPLE_SHMEM
+  [ "$idle" -gt "$peak" ] && peak=$idle
+  local db_mb; db_mb=$(( $(stat -c %s "$dir/cache.db" 2>/dev/null || echo 0) / 1048576 ))
+  # run, map_ms, paint_ms, idle0, load_peak, load_settled, idle, idle_rss, idle_anon, idle_file, db_mb, idle_shmem  (PSS in kB)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$run" "$t_map" "$t_paint" "$idle0" "$peak" "$load" "$idle" "$idle_rss" "$idle_anon" "$idle_file" "$db_mb" "${idle_shmem:-0}"
+  cleanup
+}
+
+# median COLUMN FILE prints the median of one TSV column.
+median() { cut -f"$1" "$2" | sort -n | awk '{v[NR]=$1} END{print v[int((NR+1)/2)]}'; }
+
+report() {
+  local f=$1
+  echo "runs: $(wc -l <"$f")  display: $MODE  idle wait: ${IDLE_SECS}s  (median)"
+  printf 'cold start, window mapped : %6s ms   (target 1000 for first paint)\n' "$(median 2 "$f")"
+  printf 'cold start, first painted : %6s ms\n' "$(median 3 "$f")"
+  printf 'PSS 5 s after first paint : %6s MB\n' "$(( $(median 4 "$f") / 1024 ))"
+  printf 'PSS peak during load      : %6s MB   (target 150)\n' "$(( $(median 5 "$f") / 1024 ))"
+  printf 'PSS settled after load    : %6s MB   (target 150)\n' "$(( $(median 6 "$f") / 1024 ))"
+  printf 'PSS after idle            : %6s MB   (target 120)\n' "$(( $(median 7 "$f") / 1024 ))"
+  printf '  of which anonymous      : %6s MB\n' "$(( $(median 9 "$f") / 1024 ))"
+  printf '  of which file-backed    : %6s MB   (shared libs + mapped cache.db)\n' "$(( $(median 10 "$f") / 1024 ))"
+  printf '  of which shared memory  : %6s MB\n' "$(( $(median 12 "$f") / 1024 ))"
+  printf 'cache.db on disk          : %6s MB\n' "$(median 11 "$f")"
+}
+
+main() {
+  need xdotool; need import
+  mkdir -p "$OUT"
+  go build -o "$BIN" ./tools/membench
+  if [ "$MODE" = xvfb ]; then
+    need xvfb-run
+    if [ -z "${BENCH_INNER:-}" ]; then
+      BENCH_INNER=1 LIBGL_ALWAYS_SOFTWARE=1 exec xvfb-run -a -s "-screen 0 1280x800x24" "$SELF"
+    fi
+  fi
+  local results="$OUT/results.tsv"; : >"$results"
+  local r
+  for r in $(seq 1 "$RUNS"); do
+    echo "run $r/$RUNS ..." >&2
+    inner "$r" >>"$results"
+  done
+  report "$results" | tee "$OUT/report.txt"
+}
+
+main "$@"

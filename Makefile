@@ -10,11 +10,11 @@ GOFLAGS   := -mod=readonly
 BINARY    := bin/messages-native
 MAIN_PKG  := ./cmd/messages-native
 # Packages that do not import Fyne, so they build without GL/X11 headers.
-CORE_PKGS = $(shell $(GO) list ./... | grep -v -e '/internal/ui' -e '/cmd/')
+CORE_PKGS = $(shell $(GO) list ./... | grep -v -e '/internal/ui' -e '/cmd/' -e '/tools/')
 
 export GOFLAGS
 
-.PHONY: run build release test test-core vet core check-rules vuln secrets
+.PHONY: run build release test test-core vet core check-rules vuln secrets bench-memory bench-memory-quick
 
 run:
 	$(GO) run $(MAIN_PKG)
@@ -49,3 +49,14 @@ vuln:
 # Scan the working tree and git history for committed secrets (R-SC-4).
 secrets:
 	$(GO) run github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION) git --redact --verbose .
+
+# Memory and cold-start benchmark (ticket #16, docs/benchmarks.md). Linux only;
+# needs xdotool, ImageMagick and xvfb-run. Full: 3 runs, 10 min idle (about 40 min).
+bench-memory:
+	$(GO) build -o bin/membench ./tools/membench
+	./scripts/bench-memory.sh
+
+# Smoke version: 1 run, 30 s idle.
+bench-memory-quick:
+	$(GO) build -o bin/membench ./tools/membench
+	BENCH_RUNS=1 BENCH_IDLE_SECS=30 ./scripts/bench-memory.sh
