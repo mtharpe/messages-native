@@ -31,6 +31,12 @@ forbid() {
 forbid "TLS verification disabled, R-TR-1" 'InsecureSkipVerify|VerifyPeerCertificate'
 forbid "keyring mock outside tests, R-KC-2" 'MockInit' --exclude='*_test.go'
 forbid "remote content rendering, R-IN-1" 'FromMarkdown|ParseMarkdown|ImageFromURI'
+# Contact photos (ADR §13): untrusted image bytes are decoded only by
+# internal/avatar with direct jpeg/png calls, never through the global decoder
+# registry, never by Fyne, and never fetched from a URL.
+forbid "global image decoder registry, R-IN-5" 'image\.Decode(Config)?\(|image\.RegisterFormat' --exclude='*_test.go'
+forbid "Fyne decoding image bytes, R-IN-5" 'NewImageFromReader|NewImageFromResource|NewImageFromFile' --exclude='*_test.go'
+forbid "remote avatar fetch, R-CO-3" 'DownloadAvatar|AvatarURL|AvatarUrl'
 # Fyne Preferences/Storage put data on disk (R-AR-1, F6): only the one file
 # that reads the allow-list config.PreferenceKeys may touch them.
 forbid "Fyne Preferences/Storage outside internal/ui/preferences.go, R-AR-1" '\.Preferences\(\)|\.Storage\(\)' --exclude='preferences.go'
