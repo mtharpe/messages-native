@@ -23,3 +23,6 @@ testdata/captures/
 
 # QA benchmark output (scripts/bench-memory.sh)
 bench-results/
+
+# AgentsRoom runtime plumbing, rewritten by the app; never commit (#21 leftovers)
+.agentsroom/project.json
