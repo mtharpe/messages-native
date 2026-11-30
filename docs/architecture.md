@@ -101,7 +101,8 @@ In scope:
   messages arriving live.
 - Sending a text message in an existing conversation, **including offline**: it
   goes into the outbox and is sent on reconnect (§11.5).
-- Google-Messages-like theme: initials avatars (generated locally, never fetched),
+- Google-Messages-like theme: contact photos from the phone with initials as the
+  fallback (§13; never fetched from a URL),
   bubbles, light and dark modes that follow the system.
 - Connection status bar (Connecting / Connected / Offline, showing saved messages /
   Phone not reachable / Error).
@@ -415,6 +416,7 @@ Detailed requirements with IDs (R-KC, LG, QR, CO, TR, IN, AR, PR, SC) are in
 | `m/<convKey>` | big-endian ms timestamp ‖ HMAC(kIdx, msgID)[:8] | Message |
 | `midx` | HMAC(kIdx, msgID)[:16] | key in `m/…` (for status updates and tmp ID replacement) |
 | `outbox` | big-endian sequence number | OutboxItem |
+| `avatars` | HMAC(kIdx, "avatar" ‖ participantID)[:16] | contact thumbnail, fixed size (§13.4) |
 
 **Accepted leakage:** an attacker with the file but not the key learns the
 number of conversations and messages, their timestamps and the approximate
@@ -431,7 +433,8 @@ sizes, but no IDs, names, numbers or text.
 
 - **Cached:** conversation metadata and the text of messages, with status and
   timestamps, plus the outbox.
-- **Not cached:** media, avatars (initials only), drafts, typing state, the
+- **Cached, padded and capped:** contact photo thumbnails (§13.4).
+- **Not cached:** media, drafts, typing state, the
   QR code, AuthData.
 - **Caps:**
   - the 200 most recent conversations;
@@ -551,3 +554,250 @@ sizes, but no IDs, names, numbers or text.
 - `docs/test-strategy.md` needs offline, cache, wipe and memory cases, by QA.
 - Plaintext copies can still reach swap or hibernation images through RAM. That
   is out of scope, and the README notes it.
+
+## 12. Pinned conversations (#20, decided 2026-11-28)
+
+- **Source of truth:** the phone. `domain.Conversation.Pinned` mirrors
+  `gmproto.Conversation.pinned`, set by gmclient on ListConversations and on
+  conversation events. libgm v0.2611.0 has no pin or unpin request, so the desktop
+  cannot change the pin on the phone.
+- **Desktop pin and unpin = local overrides** that affect this computer only:
+  - each conversation has a tri-state override, `inherit`, `pin` or `unpin`,
+    with a timestamp;
+  - each override is one sealed record in the cache `meta` bucket, keyed
+    `"pin/"‖HMAC16(kIdx, "pin", convID)`, so no IDs appear in clear. Setting a
+    conversation back to `inherit` deletes its record and marks a compaction;
+  - when the phone's state changes to match an override, the override is dropped
+    and goes back to `inherit`;
+  - the overrides are wiped with the cache ("Clear local cache", logout), which
+    is accepted.
+- **Effective pin** = (phone pinned AND not override `unpin`) OR override `pin`.
+- **Header:** at most **6** pins (`config.MaxPinned`). Phone pins come first, in
+  the phone's order, then local pins by pin time. Pins beyond 6 stay in the
+  normal list. Pinned conversations are **not repeated** in the list below. The
+  header is the first item of the virtualised list, so it scrolls away with the
+  list, as in the Android app.
+- **UI contract additions (`app/view`):**
+  - `Pinned() []domain.Conversation` (≤ 6, already merged and ordered);
+  - `SetPinned(convID string, pinned bool)`, fire and forget;
+  - `IsLocalPin(convID) bool`, for the "Pinned on this computer only" label;
+  - `Conversations()` still returns every conversation. The UI leaves out the IDs
+    returned by `Pinned()`, so pins beyond 6 stay in the list;
+  - the context menu labels a local override "Pinned on this computer only".
+- **Avatars:** contact photos with initials as the fallback, as decided in §13.
+- **Fallback:** if protocol-engineer finds that `pinned` is not filled
+  reliably, pins become local only (the same storage, with no phone mirror).
+
+## 13. Contact photos (#21, decided 2026-11-29)
+
+The user wants contact photos in v1: the pinned header first, and the conversation
+list too if the memory benchmark allows it. Initials stay as the fallback
+everywhere. This section replaces "initials only" in §4, §11.4 and §12.
+
+### 13.1 Source: the phone, through the paired channel only
+
+- **Only source:** `libgm.Client.GetParticipantThumbnail(ctx, participantIDs...)`
+  (action `GET_PARTICIPANTS_THUMBNAIL`). The image bytes come back inline
+  (`ThumbnailData.imageBuffer`) from the phone, over the same end-to-end encrypted
+  relay as messages. No new host is contacted, so R-CO-3 still holds.
+- **Never used:** `Client.DownloadAvatar(url)` and `Conversation.groupAvatarURL`.
+  That is an HTTP GET of a URL chosen by the server, which is a remote avatar
+  fetch (R-CO-3, T10). Group conversations keep initials in v1.
+  `GetContactThumbnail` is not used either: the conversation list needs only
+  participants.
+- **Who gets a photo:** in a 1:1 conversation, the single participant who is not
+  `IsMe`, and only when the phone reports a contact for them
+  (`gmproto.Participant.contactID != ""`). The mautrix bridge applies the same
+  rule. Numbers that are not contacts have no photo, so we never ask for one.
+- **When:** only in `StateReady`, after the first paint, and behind the outbox
+  drain. Requests go in batches of at most `config.AvatarBatchSize` (25) IDs, with
+  one request in flight at a time. After `ErrPhoneNotResponding` there is a
+  10-minute cooldown (`config.AvatarCooldown`). Before consent and while unpaired,
+  nothing is requested.
+
+### 13.2 Port changes
+
+```go
+// internal/domain
+type Participant struct {
+    ID         string
+    Name       string
+    IsMe       bool
+    HasContact bool // phone reports a contact (contactID != ""); a photo may exist
+}
+
+type Messenger interface {
+    // ...existing methods...
+    // ParticipantThumbnails asks the phone for contact photos. At most
+    // config.AvatarBatchSize IDs. The map holds raw image bytes for the IDs that
+    // have a photo; a missing or empty entry means "no photo". gmclient drops any
+    // entry larger than config.AvatarMaxInputBytes, and any entry for an ID that
+    // was not in the request (R-IN-5). No libgm type leaves gmclient.
+    ParticipantThumbnails(ctx context.Context, participantIDs []string) (map[string][]byte, error)
+}
+```
+
+```go
+// internal/app/view
+// Avatar returns the conversation's photo thumbnail (120 px, already decoded
+// from our own re-encoded JPEG), or nil to show initials. It never blocks: a
+// miss queues a load, and AvatarChanged follows. Groups, non-contacts and
+// "no photo" always return nil. With config.AvatarsInList false, the UI calls
+// it for pins only.
+Avatar(convID string) image.Image
+
+// ChangeKind gains:
+AvatarChanged // re-read Avatar(Change.ConvID)
+```
+
+- **Trust the answer only for what we asked (R-IN-5, MUST):** gmclient refuses a
+  call with more than `config.AvatarBatchSize` IDs, and drops every response entry
+  whose ID was not in that request. A buggy or hostile answer can never write a
+  photo record for a participant we did not ask about, or attach a photo to the
+  wrong person.
+- **Batch size is measured, not tuned:** libgm allocates the whole response
+  protobuf before gmclient filters it, up to 25 × 512 KiB (about 12.5 MB transient
+  per batch, bounded by the relay's message size). That is accepted with one batch
+  in flight. Do not raise `AvatarBatchSize` without re-running the #16 benchmark.
+- `fake` returns generated test images, plus the hostile fixtures listed in §13.6.
+- The cache record for a conversation gains `HasContact` per participant.
+
+### 13.3 Processing: untrusted bytes are decoded once, in core, under limits
+
+The new package `internal/avatar` has no Fyne and no network. It turns the phone's
+bytes into a small, trusted thumbnail:
+
+1. **Size:** the input is at most `config.AvatarMaxInputBytes` (512 KiB).
+   Anything larger counts as "no photo".
+2. **Format allow-list, checked on the magic bytes:** JPEG (`FF D8 FF`) or PNG
+   (`89 50 4E 47 0D 0A 1A 0A`). Everything else (WebP, GIF, HEIF, SVG) counts as
+   "no photo". Call `jpeg.Decode` or `png.Decode` **directly**. Never use
+   `image.Decode`: it dispatches to every decoder registered in the process,
+   including ones Fyne's dependencies register.
+3. **Header check before decoding:** `DecodeConfig` must report a width and a
+   height of at most `config.AvatarMaxSide` (1,024) and at most
+   `config.AvatarMaxPixels` (1,048,576). This stops decompression bombs before
+   any pixel buffer is allocated.
+4. **Decode** with a `recover`. A panic or an error counts as "no photo".
+   `DecodeConfig` and `Decode` both read the **same in-memory byte slice** (a fresh
+   `bytes.NewReader` each time, never a second read from a stream), and the decoded
+   image's bounds are checked again against the step 3 limits after decoding
+   (R-IN-5, MUST).
+5. **Downscale** with a centre square crop to `config.AvatarSide` (120 px, enough
+   for the 60 px pin at 2× scale), using `golang.org/x/image/draw` CatmullRom.
+   That module is already in `go.sum` through Fyne, so it becomes a direct
+   dependency and the stack does not change.
+6. **Re-encode** as JPEG at quality `config.AvatarJPEGQuality` (85). The output
+   must be at most `config.AvatarMaxStoredBytes` (16 KiB), or the photo counts as
+   "no photo". The phone's original bytes are never stored and never reach the UI.
+   Re-encoding also strips EXIF, including GPS, from contact photos: nothing but
+   pixels survives.
+7. **Serial:** one decode at a time on the Controller's avatar worker. The peak
+   transient allocation is bounded by step 3: about 4 MB for 8-bit RGBA, and
+   **about 8 MB** for a 16-bit PNG decoded to RGBA64 at 1,024 × 1,024. It is then
+   released.
+
+The UI receives only `image.Image` values decoded from **our own** re-encoded
+JPEG, by the same package (`avatar.Decode`, JPEG only, with the same limits as
+steps 1 to 4, MUST). The GCM-authenticated cache makes that input trusted, but the
+limits stay: defence in depth costs nothing here. Fyne
+never decodes bytes from the phone: no `NewImageFromReader`, `FromResource` or
+`FromURI` with avatar data.
+
+### 13.4 Cache (amends §11.3 and §11.4)
+
+| Bucket | Key | Value (sealed) |
+|---|---|---|
+| `avatars` | HMAC(kIdx, "avatar" ‖ participantID)[:16] | {participantID, jpeg (empty = no photo), fetchedAt}, padded to `config.AvatarRecordSize` (16 KiB + 64 B) |
+
+- **Key derivation (MUST):** the key is built with the same length-prefixed HMAC
+  label helper as the pin and message keys, never plain concatenation of the label
+  and the ID.
+- **No truncation (MUST):** if a record (participantID + jpeg + fetchedAt) does not
+  fit `config.AvatarRecordSize`, it is stored as "no photo". It is never truncated.
+- **Same sealing as every record:** AES-256-GCM with kEnc, and an AAD bound to the
+  bucket and the key (§11.2).
+- **Padding:** every avatar record, including "no photo", is padded to one fixed
+  size, so the file does not show which contacts have a photo or how big it is.
+  The accepted leakage grows by one item: the number of avatar records.
+- **Caps:** at most `config.AvatarMaxCached` (400) records, which is at most about
+  6.6 MB. That counts in the 128 MB soft cap.
+- **Eviction:** `Maintain()` first drops avatars whose participant is in no cached
+  conversation, then the oldest `fetchedAt`, and only then messages. Every
+  deletion marks a compaction (F8).
+- **Refresh:** a record older than `config.AvatarRefreshAfter` (7 days) is shown
+  as it is and re-asked from the phone in the background. A "no photo" record is
+  re-asked on the same schedule. An empty answer for a participant who had a photo
+  replaces that photo with "no photo".
+- **Wipe:** the bucket goes with the cache ("Clear local cache", logout, a
+  different phone, corruption), so photos follow every §11.6 rule as they are.
+- **Memory-only mode** (no keychain): photos are kept in RAM only for the session,
+  in the LRU of §13.5.
+
+### 13.5 Loading and memory cost
+
+- **Lazy:** nothing is decrypted or requested until a row or a pin is shown. The
+  UI calls `Avatar(convID)` while binding a visible cell. On a miss, the
+  Controller queues the conversation:
+  1. it unseals the cache record (one record, off the UI goroutine);
+  2. if there is none, or it is stale, and the state is Ready, it adds the
+     participant to the next phone batch;
+  3. when an image is ready, it emits `Change{Kind: AvatarChanged, ConvID}`. The
+     UI refreshes that cell only if it is still visible.
+  Requests are deduplicated, and IDs that scroll out of view before their batch is
+  sent are dropped from the queue.
+- **RAM:** an LRU of decoded thumbnails, `config.AvatarLRUSize` = 32 entries
+  (6 pins plus about 15 visible rows, with headroom). Each entry is 120 × 120 RGBA,
+  57.6 KB, so about 1.8 MB, plus about the same in GL textures. That is
+  **≤ 4 MB steady** in total, plus the transient decode of §13.3, which is
+  released. A cell holds one `canvas.Image` that is reused. It is set with
+  `ScaleMode: smooth` and drawn round (`CornerRadius` = half the size), never
+  re-created per bind.
+- **Gate for the list:** pins always get photos. Photos in the conversation list
+  are on only if the #16 benchmark, run with every one of the 200 conversations
+  having a photo, adds **≤ 5 MB PSS** over the same run without photos. Otherwise
+  `config.AvatarsInList` stays `false` and the list keeps initials. This gate
+  holds even though the app is currently over the 150 MB target, so photos
+  cannot be blamed for the gap. The memory work stays in #16.
+
+### 13.6 Security and tests
+
+- **R-CO-3 is unchanged.** Only the libgm relay is contacted. No URL is fetched,
+  and #10's network trace must show no new host.
+- **R-CA-10 is amended:** avatars are cached as fixed-size sealed records (§13.4);
+  media stay out.
+- **Logging:** never log image bytes, participant IDs or contact names (R-LG).
+  Rejections are counted, without content.
+- **Hostile fixtures (fake and `internal/avatar` unit tests):**
+  - a PNG declaring 60,000 × 60,000 (a bomb): rejected at `DecodeConfig` with no
+    large allocation (the test checks `testing.AllocsPerRun` or heap growth);
+  - a truncated JPEG; GIF, WebP and SVG bytes that claim a `.jpg`; 600 KiB of
+    valid JPEG; a zero-length buffer;
+  - a valid 2,000 × 1,500 JPEG, which is rejected by the side limit;
+  - a JPEG with a small first SOF and a larger second SOF: Go's decoder refuses
+    multiple SOF markers, and the test pins that behaviour;
+  - a 16-bit PNG at 1,024 × 1,024: accepted, and the test pins the ~8 MB peak;
+  - gmclient: a response with an ID that was not requested (dropped), and a
+    request of `AvatarBatchSize + 1` IDs (refused);
+  - a 96 × 96 JPEG and a 512 × 512 PNG: accepted, 120 px out, ≤ 16 KiB;
+  - a fuzz target `FuzzProcess` over the whole pipeline, which must never panic
+    out of the package or exceed the limits.
+- **Cache tests:** the canary scan (#12) covers avatar records; records are all
+  one size; eviction drops orphans first; a wipe removes the bucket; memory mode
+  writes nothing.
+- **UI tests:** initials while loading, after "no photo", in groups and with
+  `AvatarsInList = false`; a photo after `AvatarChanged`; no Fyne decode call
+  takes avatar bytes.
+
+### 13.7 What this amendment changes
+
+- §4: "initials avatars (generated locally, never fetched)" becomes "contact
+  photos from the phone, with initials as the fallback".
+- §11.3 gains the `avatars` bucket; §11.4 moves avatars from "not cached" to
+  "cached, padded and capped".
+- §12's "Avatars" bullet is replaced by this section.
+- `docs/security.md` (security-engineer, done 2026-11-29, approved): R-CA-10
+  amended, T10 reworded, new R-IN-5 (decoding untrusted images with limits). The
+  four MUST conditions of R-IN-5 / R-CA-10 are folded into §13.2, §13.3 and §13.4
+  and are checked at code review.
+- README: the leakage sentence gains "how many contact photos are cached".
