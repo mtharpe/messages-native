@@ -152,6 +152,32 @@ now applies the same settings. Same hands-free scenario and cache, median of
 The real-GPU re-measure of this change is pending the user's OK for a window on
 the desktop.
 
+## Real GPU after the idle memory release (#25, 2026-11-29)
+
+Same hands-free scenario as above (`BENCH_DISPLAY=current`, hardware DRI seen in all 3 runs, 10 threads x 4 scrolls, 120 s idle, median of 3, membench with `memtrim.Apply()`).
+
+| Measure | Before #25 | After #25 | Target |
+|---|---|---|---|
+| PSS 5 s after window | n/a | 168 MB | n/a |
+| PSS after scenario | 181 MB | 146 MB | 150 MB: pass (4 MB margin) |
+| PSS after 120 s idle | 162 MB | 146 MB | 120 MB: fails by 26 MB |
+| Anonymous / file-backed (idle) | n/a | 69 / 75 MB | n/a |
+
+Caveats: idle was held 120 s, not the 10 min of the target. The transient peak (168 MB, 5 s after the window) is above 150 MB. Idle equals loaded, so memory is released after the scenario but not below it. File-backed 75 MB (GL driver and libraries) is outside the app's control, so the 120 MB idle target needs anonymous memory near 45 MB or less.
+
+### Real GPU, 10 minutes idle (the target is judged here)
+
+Same build and scenario, `BENCH_IDLE_SECS=600`, hardware DRI in all 3 runs, median of 3, colour emoji on. The build INCLUDES the idle cache flush (internal/ui/idle_flush.go, file dated before the build; now committed in 6090a12). The 120 s row above was built before the flush existed.
+
+| Measure | Result | Target |
+|---|---|---|
+| PSS 5 s after window | 168 MB | n/a |
+| PSS after scenario | 144 MB | 150 MB: pass (6 MB margin) |
+| PSS after 10 min idle | 137 MB | 120 MB: fails by 17 MB |
+| Anonymous / file-backed (idle) | 59 / 75 MB | n/a |
+
+Reading: with the flush, idle memory is 9 MB below the 120 s row (which had no flush; part of that is the extra time). It keeps falling slowly after the first 2 minutes (146 MB at 120 s, 137 MB at 10 min, anonymous 69 to 59 MB). The 75 MB file-backed part (GL driver, libraries) does not move. Raw log: `bench-results/gpu-25-idle600.log`.
+
 ## Open defect found while building this (not a memory issue)
 
 With the current uncommitted `internal/ui` changes, a left click on a
@@ -164,31 +190,17 @@ item never saw the click. Fixed in the working tree, with
 `TestRegression_ClickOpensConversation`. Re-verified here: the benchmark's
 first-click guard passes again.
 
-## Honest reading
+## Honest reading (current, after #25)
 
-1. **Not representative.** Xvfb forces software rendering (llvmpipe), which adds
-   about 50 MB of libraries plus its own render buffers, all inside the app's PSS.
-   A real GPU driver has its own cost but a smaller one. Subtracting only the
-   two Mesa libraries, loaded PSS would be about 195 MB. That figure is an
-   **estimate, not a measurement**, and still above 150 MB.
-2. **No real-GL measurement yet.** The harness drives the mouse, so it was not
-   run on the user's live desktop. A real-GL number needs a dedicated session or
-   a GPU-backed X server, or a manual `smaps_rollup` reading of `make run`.
-3. **The cache costs real RAM.** Against the tiny-cache baseline, the full cache adds
-   about 31 MB at first paint, 75 MB under load and 55 MB after idle, all in
-   anonymous memory (file-backed stays at 73 MB). This is the part the app
-   owns, and it is the part to optimise first.
-4. **Memory is not returned.** PSS 5 s after first paint is 179 MB, and 227 MB
-   after 10 min idle following the load. It never goes back to the first-paint level.
-5. **`cache.db` is 183 MB**, above the 128 MB soft cap, after the app's own
-   `Maintain` (the fixture seeds about 890 B per message on disk).
-6. **Cold start is well within budget** (255 ms), but it is measured with the
-   fake Messenger and a warm file cache. A cold file cache and a real network
-   connect are not covered.
-7. **Input is approximate.** Row spacing (78 px) and the scroll distance
-   (about 0.28 messages per click) were measured on this layout, and the
-   scripted run does not verify that all 10 threads are distinct. The
-   screenshots do show the thread switching and the oldest messages being reached.
+Latest and authoritative: the real-GPU rows (hardware DRI, 10 threads x 4 scrolls, median of 3, colour emoji on).
+
+1. **Loaded passes, idle fails.** 144 MB loaded (target 150) and 137 MB after 10 min idle (target 120, over by 17 MB). First paint is far under 1 s (about 0.1 to 0.25 s).
+2. **What is left.** At idle, 59 MB is anonymous (Go heap about 40 MB, GL driver and glibc the rest) and 75 MB is file-backed (GL driver and libraries), which the app cannot reduce. The owners estimate the remaining options: Fyne shaping cache about 10 MB (needs a Fyne patch), dropping colour emoji 10 to 18 MB (declined). Reaching 120 MB needs both.
+3. **The 137 MB run included the idle cache flush** (the 120 s row of 146 MB did not), so flush and extra idle time cannot be separated. The chief-of-staff decided not to spend another window on it.
+4. **Peak.** 168 MB 5 s after the window opens, above 150 MB for a few seconds.
+5. **Xvfb numbers are not representative** (software rendering adds libraries and buffers); use the real-GPU rows. The earlier "No real-GL measurement yet" and "cache costs RAM / memory not returned / cache.db 183 MB" findings in the older sections are fixed by the owners (see the rerun sections).
+6. **Not covered:** a cold file cache, a real network connect, the mouse-driven path on real hardware, Wayland (the run used the X session of the desktop).
+7. **Decision needed (architect and user):** accept about 137 to 146 MB idle, or fund the Fyne patch and drop emoji.
 
 macOS is covered separately, see "macOS (ticket #24)" below.
 
@@ -200,6 +212,8 @@ against the previous row fails.
 | Date | Commit | Display | Loaded PSS | Idle PSS | First paint |
 |---|---|---|---|---|---|
 | 2026-11-28 | uncommitted | Xvfb software GL | 247 MB | 227 MB | 255 ms |
+| 2026-11-29 | uncommitted (#25, before idle flush) | Xvfb software GL | 167 MB | 167 MB (120 s) | 175 to 255 ms |
+| 2026-11-29 | uncommitted (#25, with idle flush) | real GPU (hardware DRI) | 144 MB | 137 MB (600 s) | 100 ms to window |
 
 ## macOS (ticket #24)
 
