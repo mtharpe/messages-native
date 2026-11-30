@@ -5,15 +5,15 @@ Code reviewed: GitHub `main` at `6f73d12`, plus the uncommitted working tree (th
 
 ## Verdict
 
-**Update 2026-11-28, `main` at `7ffe09b`, CI green (run 46202213756): GO for a first pre-release tag (`v0.1.0-pre.N`) once C2 and C4 are done. C1 and C3 are done.**
+**Update 2026-11-28, `main` at `7ffe09b`, CI green (run 46202213756): GO for a first pre-release tag (`v0.1.0-pre.N`) once C2 is done (on a build that includes L5). C1, C3 and C4 are done.**
 No MUST requirement fails in the code. What remains is one runtime check that needs a real phone, and one wiring clean-up that the release guard already enforces.
 
 | # | Condition before the first tag | State |
 |---|---|---|
 | C1 | The #13 hold fix and StatusUnconfirmed (app, domain and UI together) committed with `go mod tidy`, and CI green. | **DONE**: `7ffe09b`; go.mod direct dependencies are correct (L4 closed). |
-| C2 | One live run on Linux with a throwaway phone (the live-test conditions agreed for #5). Checks: (a) `strace -f -e trace=connect` shows no connection before the Connect click; (b) after pairing, sync and quit, the config and cache directories hold only `cache.db` (and the lock); (c) `grep -a` for a test message body in `cache.db` finds nothing; (d) logout removes both keychain entries (`secret-tool search service dev.messagesnative.app` is empty). | **OPEN**: needs the user and a phone (with QA). |
+| C2 | One live run on Linux with a throwaway phone (the live-test conditions agreed for #5). Checks: (a) `strace -f -e trace=connect` shows no connection before the Connect click; (b) after pairing, sync and quit, the config and cache directories hold only `cache.db` (and the lock); (c) `grep -a` for a test message body in `cache.db` finds nothing; (d) logout removes both keychain entries (`secret-tool search service dev.messagesnative.app` is empty). | **OPEN**: needs the user and a phone (with QA). Runbook `docs/live-test-runbook.md` agreed (real keychain read by size only; `GODEBUG=netdns=go` for C2.1). Run it on a build that has the L5 fix. L5 is on `main` (`d7bc634`). The daily-driver phone is accepted with conditions A–H (safe target only, no screenshots, counts-only report, full-disk encryption waived under E1–E3 since this computer has none: zram-only swap, equal snapshot counts before and after with backups paused, the waiver stated in the report; the user accepted the added risk sentence; and the mandatory end sequence: logout, keychain 0/0, cache dir absent, coredumpctl empty, device gone on the phone). |
 | C3 | macOS keychain round trip with a real-size session (R-KC-7/F2). | **DONE**: `TestLiveKeychainRoundTrip` passes in CI on macos-15 against a real (temporary) keychain. |
-| C4 | `internal/ui/window.go` no longer calls `preview.New`. The binary already wires `ui.RunWith(ctrl)`; the release guard refuses a `v*` tag until the leftover preview entry point moves out of `window.go`. | **OPEN**: fyne-ui-engineer, enforced by `release.yml:46`. |
+| C4 | `internal/ui/window.go` no longer calls `preview.New`. The binary already wires `ui.RunWith(ctrl)`; the release guard refuses a `v*` tag until the leftover preview entry point moves out of `window.go`. | **DONE**: `ee42e41` on `main` (CI 46202889716 green); the release binary no longer links `ui/preview`. |
 
 Before a non-pre-release (public) tag, also do the Linux keyring manual tests (GNOME Keyring locked plus prompt declined, and KeePassXC with a locked database, which must give `ErrUnavailable` and never a wipe).
 
@@ -104,6 +104,7 @@ Before a non-pre-release (public) tag, also do the Linux keyring manual tests (G
 | L2 | Low × Low, **FIXED** | GitHub does not enforce SHA pinning, so a future unpinned `uses:` would be accepted. | Turn on "Require actions to be pinned to a full-length commit SHA" (all actions are already pinned). | release-engineer |
 | L3 | Info, **FIXED** | Dependabot security updates are off. | Optional: turn on Dependabot alerts (the Go side is covered by govulncheck). | release-engineer |
 | L4 | Low (hygiene), **FIXED** (7ffe09b) | In the working tree, `go.mod` marks direct dependencies (`zerolog`, `go-qrcode`, `go.mau.fi/util`, `protobuf`) as `// indirect`. It is harmless for the build, but it makes the dependency review (R-SC-1) misleading. | Run `go mod tidy` before committing C1. | go-core-engineer |
+| L5 | Low × Certain, **FIXED** on `main` in `d7bc634` (verified: `startup.go` opens the cache only when paired; `wipeCache(false)` leaves no key and no file) | The app creates `cache-key` and `cache.db` while unpaired (at the first launch, before consent; it may trigger a keyring prompt) and again right after logout (`wipeAll` reopens a fresh cache). Nothing secret leaks, but logout leaves residue and C2.9 fails. | Open the disk cache only while paired: memory store when unpaired and after logout; open it after `PairingSucceeded`. | go-core-engineer |
 | A1 | Accepted (F1/F11) | Same-user processes can read the keychain entries: on macOS through `/usr/bin/security`, in the Flatpak through the whole Secret Service. | Documented in the README. Revisit when the app is packaged and signed. | — |
 | A2 | Accepted | gmclient deletes the session on a 401/403 from polling (same as the bridge). | Watch for a transient one during C2. | protocol-engineer |
 
