@@ -178,6 +178,21 @@ Same build and scenario, `BENCH_IDLE_SECS=600`, hardware DRI in all 3 runs, medi
 
 Reading: with the flush, idle memory is 9 MB below the 120 s row (which had no flush; part of that is the extra time). It keeps falling slowly after the first 2 minutes (146 MB at 120 s, 137 MB at 10 min, anonymous 69 to 59 MB). The 75 MB file-backed part (GL driver, libraries) does not move. Raw log: `bench-results/gpu-25-idle600.log`.
 
+## Contact photos in the list (#21 T5, Xvfb software GL, 2026-11-30)
+
+Every one of the 200 conversations has a cached synthetic photo (`BENCH_PHOTOS=1`: generated 256 px pictures through `avatar.Process`, about 16 KiB per record). Two builds of `tools/membench`: list photos off (what release ships) and on (`-X messages-native/internal/config.avatarsInListFlag=true`). Same hands-free scenario, 150 s idle, median of 3.
+
+| Measure | List photos off | List photos on | Difference |
+|---|---|---|---|
+| PSS 5 s after window | 178 MB | 177 MB | -1 MB |
+| PSS after scenario | 173 MB | 170 MB | -3 MB |
+| PSS after 150 s idle | 159 MB | 157 MB | -2 MB |
+| Anonymous / file-backed (idle) | 83 / 73 MB | 81 / 72 MB | n/a |
+
+Result: no measurable cost. The differences are below the run-to-run noise (about 2 to 3 MB) and have the wrong sign, so the cost of photos in the list is 5 MB or less, which meets the rule (`AvatarsInList` may be turned on only if it costs 5 MB or less). Screenshots `bench-results/t5-shot-off.png` (initials) and `t5-shot-on.png` (photos in the rows) show that the photos really render in the "on" build.
+
+Caveats: software GL, not the real GPU (a real-GPU confirmation is pending the window after #18). The scenario shows about 7 list rows at a time and the app keeps 32 decoded photos, so this measures the steady cost of a few dozen photos, not 200 decoded at once. Whether the benchmark participants count as contacts depends on the temporary `hasContact` shim (see the note in `tools/membench/photos.go`). The run did not test fetching photos from a phone.
+
 ## Open defect found while building this (not a memory issue)
 
 With the current uncommitted `internal/ui` changes, a left click on a

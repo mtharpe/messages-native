@@ -81,7 +81,7 @@ inner() {
   local run=$1 dir pid wid t0 t_map t_paint peak=0 cur
   dir=$(mktemp -d "${TMPDIR:-/tmp}/membench-XXXXXX"); chmod 700 "$dir"
   CUR_DIR=$dir
-  "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES"
+  "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES" ${BENCH_PHOTOS:+-photos}
   sync
   export LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-}
   t0=$(now_ms)

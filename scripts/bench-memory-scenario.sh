@@ -23,7 +23,8 @@ SCROLLS=${BENCH_SCROLLS:-4}
 CONVS=${BENCH_CONVS:-200}
 MESSAGES=${BENCH_MESSAGES:-2000}
 OUT=${BENCH_OUT:-bench-results/scenario}
-BIN=bin/membench
+BIN=${BENCH_BIN:-bin/membench}
+LDFLAGS=${BENCH_LDFLAGS:-}   # e.g. the list-photos build of #21; BENCH_PHOTOS=1 seeds one photo per conversation
 TIMEOUT_MS=60000
 
 CUR_PID=""
@@ -53,7 +54,7 @@ inner() {
   local run=$1 dir pid t0 t_map t_done wid idle0 loaded idle renderer
   dir=$(mktemp -d "${TMPDIR:-/tmp}/membench-XXXXXX"); chmod 700 "$dir"
   CUR_DIR=$dir
-  "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES"
+  "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES" ${BENCH_PHOTOS:+-photos}
   sync
   t0=$(now_ms)
   "$BIN" run -dir "$dir" -threads "$THREADS" -scrolls "$SCROLLS" >/dev/null 2>"$OUT/run$run.stderr" &
@@ -107,7 +108,7 @@ report() {
 main() {
   need xdotool
   mkdir -p "$OUT"
-  go build -o "$BIN" ./tools/membench
+  go build -ldflags "$LDFLAGS" -o "$BIN" ./tools/membench
   if [ "$MODE" = xvfb ] && [ -z "${BENCH_INNER:-}" ]; then
     need xvfb-run
     BENCH_INNER=1 LIBGL_ALWAYS_SOFTWARE=1 exec xvfb-run -a -s "-screen 0 1280x800x24" "$SELF"

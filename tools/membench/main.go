@@ -3,7 +3,7 @@
 // It has two modes, both on a throwaway directory and a fixed, benchmark-only
 // cache key (not a secret: the data is synthetic and the directory is removed):
 //
-//	membench seed -dir D            fill D with a full encrypted cache
+//	membench seed -dir D [-photos]  fill D with a full encrypted cache (-photos: one photo each)
 //	membench run  -dir D            start the real UI and Controller over D
 //
 // "run" is the real app wiring (app.Controller, ui.RunWith) over the fake
@@ -57,6 +57,7 @@ func main() {
 	perConv := fs.Int("messages", config.CacheMaxMessagesPerConversation, "seed: messages per conversation")
 	threads := fs.Int("threads", 0, "run: open this many threads by themselves, scrolling each (0: no scenario, drive it with input)")
 	scrolls := fs.Int("scrolls", 4, "run: scrolls to the top per thread (with -threads)")
+	photos := fs.Bool("photos", false, "seed: also store one synthetic contact photo per conversation (#21)")
 	_ = fs.Parse(os.Args[2:])
 	if *dir == "" {
 		usage()
@@ -64,7 +65,7 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "seed":
-		err = seed(*dir, *convs, *perConv)
+		err = seed(*dir, *convs, *perConv, *photos)
 	case "run":
 		err = run(*dir, *threads, *scrolls)
 	default:
@@ -81,7 +82,7 @@ func usage() {
 	os.Exit(2)
 }
 
-func seed(dir string, convs, perConv int) error {
+func seed(dir string, convs, perConv int, photos bool) error {
 	if err := os.WriteFile(filepath.Join(dir, markerName), []byte("membench synthetic cache\n"), 0o600); err != nil {
 		return err
 	}
@@ -114,6 +115,11 @@ func seed(dir string, convs, perConv int) error {
 			}
 		}
 	}
+	if photos {
+		if err := seedPhotos(store, convs, now); err != nil {
+			return err
+		}
+	}
 	return store.Maintain() // apply the caps like the real app does after first paint
 }
 
@@ -121,7 +127,7 @@ func conversation(c int, now time.Time) domain.Conversation {
 	return domain.Conversation{
 		ID:           fmt.Sprintf("bench-conv-%03d", c),
 		Name:         fmt.Sprintf("Bench Contact %03d", c),
-		Participants: []domain.Participant{{ID: fmt.Sprintf("bench-p-%03d", c), Name: fmt.Sprintf("Bench Contact %03d", c)}},
+		Participants: []domain.Participant{{ID: participantID(c), Name: fmt.Sprintf("Bench Contact %03d", c)}},
 		LastActivity: now.Add(-time.Duration(c) * time.Minute),
 		Preview:      "Synthetic preview text for the conversation list",
 	}
@@ -132,7 +138,7 @@ func message(convID string, c, m int, now time.Time) domain.Message {
 	return domain.Message{
 		ID:         fmt.Sprintf("%s-m%05d", convID, m),
 		ConvID:     convID,
-		SenderID:   fmt.Sprintf("bench-p-%03d", c),
+		SenderID:   participantID(c),
 		SenderName: fmt.Sprintf("Bench Contact %03d", c),
 		Text:       fmt.Sprintf("Synthetic message %d of %s: the quick brown fox jumps over the lazy dog.", m, convID),
 		Timestamp:  now.Add(-time.Duration(m) * messageStepMinutes * time.Minute).Add(-time.Duration(c) * time.Second),
