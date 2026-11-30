@@ -32,7 +32,8 @@ SCROLL=${BENCH_SCROLL:-4000}
 OUT=${BENCH_OUT:-bench-results}
 CONVS=${BENCH_CONVS:-200}        # seeded conversations (baseline: 3)
 MESSAGES=${BENCH_MESSAGES:-2000} # seeded messages per conversation (baseline: 50)
-BIN=bin/membench
+BIN=${BENCH_BIN:-bin/membench}
+LDFLAGS=${BENCH_LDFLAGS:-}      # e.g. the list-photos build of #21 (Makefile)
 
 # Layout of the 960x640 window (internal/config WindowWidth/Height) in pixels.
 LIST_X=150          # inside the conversation list
@@ -174,7 +175,7 @@ report() {
 main() {
   need xdotool; need import
   mkdir -p "$OUT"
-  go build -o "$BIN" ./tools/membench
+  go build -ldflags "$LDFLAGS" -o "$BIN" ./tools/membench
   if [ "$MODE" = xvfb ]; then
     need xvfb-run
     if [ -z "${BENCH_INNER:-}" ]; then

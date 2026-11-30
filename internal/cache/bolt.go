@@ -21,7 +21,8 @@ var (
 	bucketMessages = []byte("m")
 	bucketMsgIndex = []byte("midx")
 	bucketOutbox   = []byte("outbox")
-	dataBuckets    = [][]byte{bucketConvs, bucketMessages, bucketMsgIndex, bucketOutbox}
+	// bucketAvatars is in avatars.go.
+	dataBuckets = [][]byte{bucketConvs, bucketMessages, bucketMsgIndex, bucketOutbox, bucketAvatars}
 )
 
 // boltStore is the encrypted bbolt Store. mu guards db: operations hold the

@@ -71,6 +71,7 @@ func (b *Backend) removeBannerLocked(banner view.Banner) {
 func (b *Backend) ClearCache() {
 	b.mu.Lock()
 	b.convs, b.history, b.windows = nil, map[string][]domain.Message{}, map[string]*window{}
+	b.avatars = map[string]*avatarState{} // photos go with the cache (ADR §13.4)
 	ready := b.status.State == domain.StateReady
 	b.mu.Unlock()
 	b.notify(view.Change{Kind: view.ConversationsChanged})

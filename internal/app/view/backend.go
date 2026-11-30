@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"image"
 
 	"messages-native/internal/domain"
 )
@@ -27,6 +28,14 @@ type Backend interface {
 	// IsLocalPin reports a conversation pinned on this computer only (the
 	// phone's pin cannot be changed from here).
 	IsLocalPin(convID string) bool
+	// Avatar is the conversation's contact photo, a config.AvatarSide square
+	// already decoded from our own re-encoded JPEG (docs/architecture.md
+	// §13.5), or nil to show initials. It never blocks: a miss queues a load
+	// and AvatarChanged follows if a photo arrives. Groups, non-contacts and
+	// "no photo" always return nil. Call it only for visible cells (pins
+	// always; list rows only when config.AvatarsInList), since every call
+	// marks the conversation as wanted.
+	Avatar(convID string) image.Image
 	// PendingOutbox counts the outbox items not yet sent (Queued or Failed):
 	// Logout and ClearCache would lose them, and the UI says so first.
 	PendingOutbox() int

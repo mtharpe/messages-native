@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2/container"
 
 	"messages-native/internal/app/view"
+	"messages-native/internal/config"
 	"messages-native/internal/domain"
 )
 
@@ -32,6 +33,10 @@ func newMainView(backend view.Backend, now func() time.Time, confirm confirmFunc
 	v.composer = newComposer(backend)
 	v.pinned = newPinnedHeader(v.openPinned, v.showPinMenu)
 	v.list = newConversationList(now, v.pinned, v.openFromList, v.showPinMenu)
+	photos := backendPhotos(backend)
+	v.pinned.photo = photos
+	v.list.photo = photos
+	v.list.photos = config.AvatarsInList
 	right := container.NewBorder(nil, v.composer.object(), nil, nil, v.thread.object())
 	v.root = container.NewHSplit(v.list.object(), right)
 	v.root.Offset = listPaneFraction
@@ -83,6 +88,12 @@ func (v *mainView) updateConversations(convs []domain.Conversation) {
 	v.thread.close()
 	v.composer.setConversation("")
 	v.composer.object().Hide()
+}
+
+// avatarChanged shows a photo that has arrived, in a pin or a visible row.
+func (v *mainView) avatarChanged(convID string) {
+	v.pinned.avatarChanged(convID)
+	v.list.avatarChanged(convID)
 }
 
 // threadChanged refreshes the thread if it is the open one.

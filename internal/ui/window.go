@@ -120,6 +120,10 @@ func (s *shell) handle(c view.Change) {
 		if s.main != nil {
 			s.main.threadChanged(c.ConvID)
 		}
+	case view.AvatarChanged:
+		if s.main != nil {
+			s.main.avatarChanged(c.ConvID)
+		}
 	}
 }
 

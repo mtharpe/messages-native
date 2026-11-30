@@ -27,6 +27,8 @@ func main() {
 	incoming := flag.Duration("incoming", 0, "deliver a fake message at this interval (0: off)")
 	pins := flag.Int("pins", 0, "pin the first N conversations (0-6)")
 	extra := flag.Int("extra", 0, "add N fictional conversations to the list")
+	photos := flag.Bool("photos", false, "generated contact photos (pins; the list too if built with list photos on)")
+	photoDelay := flag.Duration("photo-delay", 500*time.Millisecond, "how long a generated photo takes to arrive")
 	scThreads := flag.Int("scenario-threads", 0, "scenario: open N conversations by itself, no mouse (0: off)")
 	scScrolls := flag.Int("scenario-scrolls", 4, "scenario: scroll each thread to the top this many times")
 	scStep := flag.Duration("scenario-step", 300*time.Millisecond, "scenario: pause between actions")
@@ -40,6 +42,8 @@ func main() {
 		IncomingEvery:      *incoming,
 		Pins:               *pins,
 		ExtraConversations: *extra,
+		Photos:             *photos,
+		PhotoDelay:         *photoDelay,
 	})
 	defer func() { _ = backend.Close() }()
 	opts := []ui.Option{ui.WithExtraMenus(previewMenu(backend))}

@@ -38,6 +38,11 @@ type Options struct {
 	ExtraConversations int
 	// Pins pins the first Pins conversations (in list order at first sync).
 	Pins int
+	// Photos gives 1:1 conversations generated contact photos (#21); one in
+	// noPhotoEvery, and every group, has "no photo".
+	Photos bool
+	// PhotoDelay is how long a photo takes to "arrive" after the first ask.
+	PhotoDelay time.Duration
 }
 
 // Backend implements view.Backend over a fake.Messenger.
@@ -59,6 +64,9 @@ type Backend struct {
 	localPinSeq map[string]int  // order of local pins
 	nextPinSeq  int
 	extrasAdded bool
+
+	avatars     map[string]*avatarState // loaded or loading photos
+	avatarCalls map[string]int          // Avatar calls per conversation (tests)
 
 	failNextUnpair    bool
 	unconfirmNextSend bool
@@ -89,6 +97,8 @@ func New(opts Options) *Backend {
 		history:     map[string][]domain.Message{},
 		windows:     map[string]*window{},
 		listeners:   map[int]view.Listener{},
+		avatars:     map[string]*avatarState{},
+		avatarCalls: map[string]int{},
 		done:        make(chan struct{}),
 	}
 	b.wg.Add(1)

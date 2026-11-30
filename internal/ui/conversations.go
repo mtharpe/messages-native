@@ -30,6 +30,10 @@ type conversationList struct {
 	headerSlot *fyne.Container // the row slot holding the header, if any
 	rowHeight  float32         // height of a plain row, restored on item 0
 	activity   activitySink    // told when rows are bound (scrolling)
+	// photos shows contact photos in rows (config.AvatarsInList); off, rows
+	// keep initials and the backend is never asked.
+	photos bool
+	photo  photoSource
 }
 
 // convTemplate is a list row: a conversation row, or the pinned header when
@@ -105,6 +109,9 @@ func (l *conversationList) updateItem(id widget.ListItemID, o fyne.CanvasObject)
 	}
 	t.row.root.Show()
 	t.row.set(l.items[i], l.now())
+	if l.photos {
+		t.row.avatar.setPhoto(l.photo.photoOf(l.items[i]))
+	}
 }
 
 // placeHeader moves the single header widget into slot.
@@ -180,4 +187,18 @@ func (l *conversationList) conversation(id string) (domain.Conversation, bool) {
 		}
 	}
 	return l.header.conversation(id)
+}
+
+// avatarChanged re-binds the row of convID if it is visible; a row out of
+// view gets its photo when it is bound again.
+func (l *conversationList) avatarChanged(convID string) {
+	if !l.photos {
+		return
+	}
+	for i, c := range l.items {
+		if c.ID == convID {
+			l.list.RefreshItem(i + l.offset())
+			return
+		}
+	}
 }

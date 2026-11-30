@@ -55,6 +55,16 @@ type Store interface {
 	PinOverrides() ([]PinOverride, error)
 	// SetPinOverride records an override; Inherit removes it.
 	SetPinOverride(convID string, state PinState, at time.Time) error
+	// Avatar returns the cached photo of a participant (docs/architecture.md
+	// §13.4); ok false when none is cached. An empty JPEG is "no photo". A
+	// record that does not open is dropped and reported as absent. The
+	// memory store keeps no photos (the Controller's LRU does): always absent.
+	Avatar(participantID string) (Avatar, bool, error)
+	// PutAvatar stores the photo record of a participant: jpeg is our own
+	// thumbnail (avatar.Process), empty for "no photo". The record is padded
+	// to one fixed size; a photo that does not fit is stored as "no photo",
+	// never truncated. Memory store: no-op.
+	PutAvatar(participantID string, jpeg []byte, fetchedAt time.Time) error
 	// BindPhone ties the cache to the paired phone. The first call records it;
 	// a later call with another device ID returns ErrPhoneChanged and writes
 	// nothing, and the caller must shred the key and wipe (R-CA-9).

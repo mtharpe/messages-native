@@ -158,3 +158,50 @@ func TestPinnedScreenshots(t *testing.T) {
 		}
 	}
 }
+
+// TestPhotoScreenshots renders #21: six pins with generated photos (and
+// initials for the group and the "no photo" pins), with the list switch
+// off (release) and on (the T5 benchmark build).
+func TestPhotoScreenshots(t *testing.T) {
+	dir := os.Getenv(screenshotDirEnv)
+	if dir == "" {
+		t.Skip(screenshotDirEnv + " not set")
+	}
+	variants := map[string]fyne.ThemeVariant{"light": fynetheme.VariantLight, "dark": fynetheme.VariantDark}
+	for name, variant := range variants {
+		for _, inList := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				h := photoHarness(t, 0)
+				fyne.CurrentApp().Settings().SetTheme(variantTheme{mntheme.New(), variant})
+				l := h.shell.main.list
+				l.photos = inList
+				l.list.Refresh()
+				header := h.shell.main.pinned
+				h.waitFor("the photos", func() bool {
+					for i, p := range header.pins {
+						if h.backend.HasPhoto(p.ID) && !showsPhoto(header.cells[i].avatar) {
+							return false
+						}
+					}
+					ok := true
+					forEachVisibleRow(l, func(r *conversationRow) {
+						if inList && h.backend.HasPhoto(r.conv.ID) && !showsPhoto(r.avatar) {
+							ok = false
+						}
+					})
+					return ok
+				})
+				header.cells[0].Tapped(nil)
+				tv := h.shell.main.thread
+				h.waitFor("thread", func() bool { return firstMessageIndex(tv.items) >= 0 })
+				h.queue.drain()
+				h.window.Content().Refresh()
+				list := "list-off"
+				if inList {
+					list = "list-on"
+				}
+				writePNG(t, filepath.Join(dir, fmt.Sprintf("photos-%s-%s.png", list, name)), h.window)
+			})
+		}
+	}
+}

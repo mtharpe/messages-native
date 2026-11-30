@@ -39,12 +39,22 @@ func (s *boltStore) evict(limit caps) (err error) {
 		return ErrClosed
 	}
 	return txError("evict", s.db.Update(func(tx *bolt.Tx) error {
+		// Photos go before messages (§13.4): orphans, then the oldest.
+		avatarsDropped, err := s.evictAvatars(tx)
+		if err != nil {
+			return err
+		}
 		stats, malformed := s.threadStats(tx)
 		evicted, err := s.evictTx(tx, stats, s.inRealBytes(tx, stats, limit))
 		if err != nil {
 			return err
 		}
-		if !evicted && len(malformed) == 0 {
+		if evicted { // conversations may have gone: their photos are orphans now
+			if _, err := s.evictAvatars(tx); err != nil {
+				return err
+			}
+		}
+		if !evicted && !avatarsDropped && len(malformed) == 0 {
 			return nil
 		}
 		if err := dropMalformed(tx, malformed); err != nil {

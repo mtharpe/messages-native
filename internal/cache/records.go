@@ -9,8 +9,10 @@ import (
 
 // On-disk plaintext schema (inside the seal). Separate from domain types so a
 // domain change cannot silently change the file format. Only conversation
-// metadata, message text with status and timestamps, and the outbox are
-// stored: never media, avatars, drafts, the QR code or keys (R-CA-10).
+// metadata, message text with status and timestamps, the outbox, local pin
+// overrides and our own contact-photo thumbnails (avatar_record.go) are
+// stored: never media, the phone's photo bytes, group avatars, drafts, the
+// QR code or keys (R-CA-10).
 
 type participantRecord struct {
 	ID   string `json:"i"`

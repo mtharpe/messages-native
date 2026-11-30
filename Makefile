@@ -14,7 +14,7 @@ CORE_PKGS = $(shell $(GO) list ./... | grep -v -e '/internal/ui' -e '/cmd/' -e '
 
 export GOFLAGS
 
-.PHONY: run build release test test-core vet core check-rules vuln secrets bench-memory bench-memory-quick
+.PHONY: run build release test test-core vet core check-rules vuln secrets bench-memory bench-memory-quick bench-memory-avatars
 
 run:
 	$(GO) run $(MAIN_PKG)
@@ -60,3 +60,12 @@ bench-memory:
 bench-memory-quick:
 	$(GO) build -o bin/membench ./tools/membench
 	BENCH_RUNS=1 BENCH_IDLE_SECS=30 ./scripts/bench-memory.sh
+
+# Contact photos in the list (#21 T5): the same benchmark twice, list photos
+# off (what release ships) and on. Only these bench builds set the flag; the
+# release target never does, so config.AvatarsInList stays false there.
+AVATARS_IN_LIST_LDFLAGS := -X messages-native/internal/config.avatarsInListFlag=true
+bench-memory-avatars:
+	BENCH_BIN=bin/membench-list-photos-off BENCH_OUT=bench-results/list-photos-off ./scripts/bench-memory.sh
+	BENCH_BIN=bin/membench-list-photos-on BENCH_OUT=bench-results/list-photos-on \
+		BENCH_LDFLAGS='$(AVATARS_IN_LIST_LDFLAGS)' ./scripts/bench-memory.sh

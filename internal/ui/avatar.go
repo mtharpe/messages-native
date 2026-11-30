@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"image/color"
 
 	"fyne.io/fyne/v2"
@@ -13,12 +14,15 @@ import (
 // avatarTextRatio is the initials' font size relative to the diameter.
 const avatarTextRatio = 0.4
 
-// avatar is a coloured circle with initials, generated locally: no image is
-// ever fetched (docs/architecture.md §4).
+// avatar is a contact photo when the backend has one, otherwise a coloured
+// circle with initials. The photo is an image.Image the backend decoded
+// from our own re-encoded JPEG (internal/avatar, docs/architecture.md §13.3):
+// Fyne is never handed image bytes, so it never decodes anything.
 type avatar struct {
 	widget.BaseWidget
 	initials string
 	fill     color.Color
+	photo    image.Image        // nil: initials
 	sizeName fyne.ThemeSizeName // diameter
 }
 
@@ -41,6 +45,15 @@ func (a *avatar) set(convID, name string) {
 	a.Refresh()
 }
 
+// setPhoto shows img, or the initials when img is nil.
+func (a *avatar) setPhoto(img image.Image) {
+	if img == a.photo {
+		return
+	}
+	a.photo = img
+	a.Refresh()
+}
+
 func (a *avatar) MinSize() fyne.Size {
 	return fyne.NewSquareSize(mntheme.SizeOf(a.sizeName))
 }
@@ -53,15 +66,24 @@ func (a *avatar) CreateRenderer() fyne.WidgetRenderer {
 	return r
 }
 
+// avatarRenderer draws the initials, and the photo through one canvas.Image
+// created the first time a photo is shown and reused for every later one,
+// so a list row that never shows a photo costs no image at all.
 type avatarRenderer struct {
 	owner  *avatar
 	circle *canvas.Circle
 	text   *canvas.Text
+	photo  *canvas.Image // nil until the first photo
 }
 
 func (r *avatarRenderer) Layout(size fyne.Size) {
 	d := min(size.Width, size.Height)
 	pos := fyne.NewPos((size.Width-d)/2, (size.Height-d)/2)
+	if r.photo != nil {
+		r.photo.Resize(fyne.NewSquareSize(d))
+		r.photo.Move(pos)
+		r.photo.CornerRadius = d / 2 // round, like the initials circle
+	}
 	r.circle.Resize(fyne.NewSquareSize(d))
 	r.circle.Move(pos)
 	r.text.TextSize = d * avatarTextRatio
@@ -70,14 +92,45 @@ func (r *avatarRenderer) Layout(size fyne.Size) {
 	r.text.Move(fyne.NewPos(pos.X, pos.Y+(d-ts.Height)/2))
 }
 
-func (r *avatarRenderer) MinSize() fyne.Size           { return r.owner.MinSize() }
-func (r *avatarRenderer) Objects() []fyne.CanvasObject { return []fyne.CanvasObject{r.circle, r.text} }
-func (r *avatarRenderer) Destroy()                     {}
+func (r *avatarRenderer) MinSize() fyne.Size { return r.owner.MinSize() }
+func (r *avatarRenderer) Destroy()           {}
+
+func (r *avatarRenderer) Objects() []fyne.CanvasObject {
+	if r.photo == nil {
+		return []fyne.CanvasObject{r.circle, r.text}
+	}
+	return []fyne.CanvasObject{r.circle, r.text, r.photo}
+}
 
 func (r *avatarRenderer) Refresh() {
 	r.circle.FillColor = r.owner.fill
 	r.text.Text = r.owner.initials
 	r.text.Color = mntheme.ColorOf(mntheme.ColorNameAvatarText)
+	r.refreshPhoto()
 	r.circle.Refresh()
 	r.text.Refresh()
+}
+
+// refreshPhoto shows the owner's photo over the initials, or hides it and
+// drops the reference so the decoded image can be collected.
+func (r *avatarRenderer) refreshPhoto() {
+	img := r.owner.photo
+	hasPhoto := img != nil
+	r.circle.Hidden, r.text.Hidden = hasPhoto, hasPhoto
+	if !hasPhoto {
+		if r.photo != nil && r.photo.Image != nil {
+			r.photo.Image = nil
+			r.photo.Hide()
+		}
+		return
+	}
+	if r.photo == nil {
+		r.photo = canvas.NewImageFromImage(nil)
+		r.photo.ScaleMode = canvas.ImageScaleSmooth
+		r.photo.FillMode = canvas.ImageFillStretch // the thumbnail is square
+		r.Layout(r.owner.Size())
+	}
+	r.photo.Image = img
+	r.photo.Show()
+	r.photo.Refresh()
 }

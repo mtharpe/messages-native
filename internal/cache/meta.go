@@ -45,7 +45,10 @@ func initMeta(db *bolt.DB, seal *sealer) (err error) {
 			}
 			return writeNewMeta(tx, meta, seal)
 		}
-		return verifyMeta(meta, seal)
+		if err := verifyMeta(meta, seal); err != nil {
+			return err
+		}
+		return createDataBuckets(tx) // a file from before a bucket existed (avatars, #21)
 	})
 	if err != nil {
 		return txError("open", err)
@@ -64,11 +67,18 @@ func hasData(tx *bolt.Tx) bool {
 	return false
 }
 
-func writeNewMeta(tx *bolt.Tx, meta *bolt.Bucket, seal *sealer) error {
+func createDataBuckets(tx *bolt.Tx) error {
 	for _, name := range dataBuckets {
 		if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func writeNewMeta(tx *bolt.Tx, meta *bolt.Bucket, seal *sealer) error {
+	if err := createDataBuckets(tx); err != nil {
+		return err
 	}
 	if err := putSealed(seal, meta, bucketMeta, metaSchema, []byte(schemaVersion)); err != nil {
 		return err

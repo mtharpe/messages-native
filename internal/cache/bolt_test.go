@@ -261,6 +261,7 @@ func TestCanaryScanOfCacheDirectory(t *testing.T) {
 	must(t, s.EnqueueOutbox(domain.OutboxItem{ID: canaryID + "-o", ConvID: canaryID, Text: canaryBody, TmpID: tmp, PairingHash: "h"}))
 	must(t, s.BindPhone(canaryPhone))
 	must(t, s.SetPinOverride(canaryID, PinLocal, base))
+	must(t, s.PutAvatar(canaryPhone, []byte("\xff\xd8\xff"+canaryBody), base))
 	scanDir(t, dir, canaryBody, canaryPhone, canaryID, "CANARY-NAME", tmp)
 
 	must(t, s.DeleteMessage(canaryID, m.ID))

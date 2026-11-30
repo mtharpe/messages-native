@@ -15,6 +15,7 @@ func (c *Controller) onReady() {
 	}
 	c.sync()
 	c.goLane(c.drainOutbox) // after sends already queued, before later ones
+	c.goLane(c.kickAvatars) // contact photos go behind the drain (§13.1)
 	c.prefetch()
 }
 

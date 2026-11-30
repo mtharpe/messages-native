@@ -145,6 +145,40 @@ type spyMessenger struct {
 	sendHook                  atomic.Pointer[error]         // when set, SendText returns it without sending
 	gate                      atomic.Pointer[chan struct{}] // like blockList, switchable at runtime
 	connectErr                atomic.Pointer[error]         // when set, Connect returns it
+	thumbs                    atomic.Pointer[thumbsFunc]    // answers ParticipantThumbnails
+	thumbMu                   sync.Mutex
+	thumbCalls                [][]string // the IDs of every ParticipantThumbnails call
+	thumbInFlight, thumbPeak  int
+}
+
+// thumbsFunc scripts the phone's contact photos for one call.
+type thumbsFunc func(ctx context.Context, ids []string) (map[string][]byte, error)
+
+// ParticipantThumbnails is the #21 port (avatar_port.go): it records the
+// call and the concurrency, then answers with the script (none: no photos).
+func (m *spyMessenger) ParticipantThumbnails(ctx context.Context, ids []string) (map[string][]byte, error) {
+	m.thumbMu.Lock()
+	m.thumbCalls = append(m.thumbCalls, slices.Clone(ids))
+	m.thumbInFlight++
+	m.thumbPeak = max(m.thumbPeak, m.thumbInFlight)
+	m.thumbMu.Unlock()
+	defer func() {
+		m.thumbMu.Lock()
+		m.thumbInFlight--
+		m.thumbMu.Unlock()
+	}()
+	if f := m.thumbs.Load(); f != nil {
+		return (*f)(ctx, ids)
+	}
+	return map[string][]byte{}, nil
+}
+
+func (m *spyMessenger) answerThumbs(f thumbsFunc) { m.thumbs.Store(&f) }
+
+func (m *spyMessenger) thumbHistory() (calls [][]string, peak int) {
+	m.thumbMu.Lock()
+	defer m.thumbMu.Unlock()
+	return slices.Clone(m.thumbCalls), m.thumbPeak
 }
 
 func (m *spyMessenger) SendText(ctx context.Context, convID, tmpID, text string) error {

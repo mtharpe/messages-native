@@ -20,6 +20,7 @@ type pinnedHeader struct {
 	grid  *fyne.Container
 	cells []*pinCell
 	pins  []domain.Conversation
+	photo photoSource // pins always show photos when the backend has one
 }
 
 func newPinnedHeader(onOpen func(domain.Conversation), onMenu func(domain.Conversation, *fyne.PointEvent)) *pinnedHeader {
@@ -43,12 +44,22 @@ func (h *pinnedHeader) update(pins []domain.Conversation, selected string) {
 	objs := make([]fyne.CanvasObject, 0, len(pins))
 	for i, p := range pins {
 		h.cells[i].set(p, p.ID == selected)
+		h.cells[i].avatar.setPhoto(h.photo.photoOf(p))
 		objs = append(objs, h.cells[i])
 	}
 	h.grid.Objects = objs
 	h.grid.Refresh()
 	h.root.Hidden = len(pins) == 0
 	h.root.Refresh()
+}
+
+// avatarChanged re-reads the photo of a pinned conversation, if pinned.
+func (h *pinnedHeader) avatarChanged(convID string) {
+	for i, p := range h.pins {
+		if p.ID == convID {
+			h.cells[i].avatar.setPhoto(h.photo.photoOf(p))
+		}
+	}
 }
 
 // conversation returns a pinned conversation by ID.

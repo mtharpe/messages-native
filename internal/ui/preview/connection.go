@@ -27,6 +27,7 @@ func (b *Backend) onState(state domain.ConnState, cause domain.ConnCause) {
 	if state == domain.StateUnpaired {
 		b.status.Paired = false
 		b.convs, b.history, b.windows = nil, map[string][]domain.Message{}, map[string]*window{}
+		b.avatars = map[string]*avatarState{} // photos go with the cache (ADR §13.4)
 	}
 	b.mu.Unlock()
 	b.notify(view.Change{Kind: view.StatusChanged}, view.Change{Kind: view.ConversationsChanged})

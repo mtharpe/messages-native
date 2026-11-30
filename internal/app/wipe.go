@@ -63,6 +63,10 @@ func (c *Controller) wipeAll(cause domain.ConnCause) {
 // one (a new key) so the app keeps caching. A failed shred is reported with a
 // banner and the wipe still runs (R-CA-7). The RAM window is emptied too.
 func (c *Controller) wipeCache(reopen bool) {
+	c.resetAvatars() // first: no photo work started before the wipe writes after it
+	if c.afterAvatarReset != nil {
+		c.afterAvatarReset() // test seam: a bind between the reset and the wipe
+	}
 	keyErr := c.deps.CacheKeys.Delete()
 	c.setBanner(view.BannerCacheKeyDeleteFailed, keyErr != nil)
 	if s := c.cache(); s != nil {
@@ -80,6 +84,10 @@ func (c *Controller) wipeCache(reopen bool) {
 	default:
 		c.useMemoryCache() // never seal new data under a key that should be gone
 	}
+	// Again last: a bind during the wipe (the window still listed the
+	// conversations) may have queued work on the old store under the new
+	// generation; that work must not show a pre-wipe photo either.
+	c.resetAvatars()
 	c.loadPending() // the outbox went with the cache
 }
 

@@ -56,6 +56,13 @@ type Controller struct {
 	grace        time.Duration                // wait before resolving a timed-out send
 	unknownSince map[string]time.Time         // timed-out sends of this launch, see inGrace
 	laneRunning  bool
+	av           *avatarState // contact photos, see avatars.go (own lock: av.mu, then mu)
+	// beforeAvatarPut is a test seam (nil in production): it runs between
+	// the generation check and the cache write of a phone answer.
+	beforeAvatarPut func()
+	// afterAvatarReset is a test seam (nil in production): it runs in
+	// wipeCache after the first photo reset, before the store is wiped.
+	afterAvatarReset func()
 }
 
 var _ view.Backend = (*Controller)(nil)
@@ -75,6 +82,7 @@ func New(deps Deps) *Controller {
 		activeAt:     deps.Now(), // same clock as touch: no release during the first paint
 		grace:        config.UnknownOutcomeGrace,
 		unknownSince: map[string]time.Time{},
+		av:           newAvatarState(),
 	}
 }
 

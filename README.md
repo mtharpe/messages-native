@@ -54,12 +54,13 @@ Supported targets: Linux amd64 (arm64 best effort), and macOS 13 or later on arm
   and you pair again on each launch.
 - Messages are cached on disk only in an encrypted file (AES-256-GCM, with the key in the OS
   keychain) under your user cache directory. Someone with the file but not the key can see
-  how many conversations and messages there are, their timestamps and their sizes, but no
-  names, numbers or text. Logging out, or "Clear local cache", destroys the
-  key first and then deletes the file. Without a keychain, nothing is cached on disk. On Linux,
-  consider excluding `~/.cache` from backups. Decrypted messages in memory can still end up in
-  swap or hibernation images, and disks (SSDs in particular) can keep freed blocks of old cache
-  files. Turn on full-disk encryption (LUKS, FileVault) to cover both.
+  how many conversations and messages there are, how many contact photos are cached, their
+  timestamps and their sizes, but no names, numbers, photos or text. Logging out, or "Clear
+  local cache", destroys the key first and then deletes the file. Without a keychain, nothing
+  is cached on disk. On Linux, consider excluding `~/.cache` from backups. Decrypted messages
+  in memory can still end up in swap or hibernation images, and disks (SSDs in particular) can
+  keep freed blocks of old cache files. Turn on full-disk encryption (LUKS, FileVault) to cover
+  both.
 - Known limitation: the keychain entries can be read by any program running as your user
   without a prompt. On macOS this is because they are written through `/usr/bin/security`; on
   Linux it is true of any unlocked keyring, and the Flatpak build can reach your whole Secret
