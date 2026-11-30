@@ -27,9 +27,10 @@ encrypted offline cache · Owner: Architect
 A single native Go binary for Linux and macOS:
 
 - **Protocol:** `libgm` (`go.mau.fi/mautrix-gmessages/pkg/libgm`), the open-source
-  implementation of the Google Messages for Web pairing protocol. The user scans a
-  QR code with the Google Messages app on their phone; the phone stays the SMS/RCS
-  endpoint and the desktop app is a paired client.
+  implementation of the Google Messages for Web pairing protocol. The user pairs
+  through their Google account (cookies pasted in the app, then an emoji
+  matched on the phone, §14); QR pairing is no longer offered by the phone. The
+  phone stays the SMS/RCS endpoint and the desktop app is a paired client.
 - **UI:** Fyne v2 (`fyne.io/fyne/v2`), compiled to native code, no Electron, no
   webview, no HTML.
 - **Secrets:** the libgm session (`AuthData`: pairing keys and tokens) is kept
@@ -98,7 +99,8 @@ A single native Go binary for Linux and macOS:
 ## 4. v1 scope
 
 In scope:
-- QR pairing, automatic reconnect on launch from the keychain session.
+- Google-account (Gaia) pairing with pasted cookies and the emoji match (§14),
+  automatic reconnect on launch from the keychain session.
 - Conversation list, sorted by last activity, shown **from the cache at launch**
   and then refreshed from the phone.
 - Thread view: paged from the cache (scrolling up loads older pages), plus new
@@ -114,8 +116,8 @@ In scope:
   clear memory. A "Clear local cache" menu item shreds only the cache.
 
 Out of scope for v1: media/attachments (not cached either), new conversation,
-groups management, reactions, search, desktop notifications, Google-account
-(non-QR) pairing, packaging (.app / Flatpak).
+groups management, reactions, search, desktop notifications, packaging
+(.app / Flatpak). (Google-account pairing moved into v1 on 2026-11-30, §14.)
 
 ## 5. Module layout
 
@@ -309,7 +311,9 @@ writer to `store` (mutex-guarded). Every UI change goes through `fyne.Do`
 
 ## 8. Security rules (mapped to AGENTS.md)
 
-- **No password stored:** the app has no password field at all; auth is by QR pairing.
+- **No password stored:** the app has no password field at all. Auth is Gaia
+  pairing (§14): the user pastes Google session cookies, never a password. Those
+  cookies are account-wide credentials and follow the R-GA rules.
 - **Tokens:** stored only in the OS keychain, written with the service
   `dev.messagesnative.app` (constant in `config`). They are never put in
   logs, env, files or crash output.
@@ -826,3 +830,226 @@ never decodes bytes from the phone: no `NewImageFromReader`, `FromResource` or
   four MUST conditions of R-IN-5 / R-CA-10 are folded into §13.2, §13.3 and §13.4
   and are checked at code review.
 - README: the leakage sentence gains "how many contact photos are cached".
+
+## 14. Google Account (Gaia) pairing with in-app cookie paste (#26 → v1, decided 2026-11-30)
+
+**Why.** The user's phone (Android 17) has had no QR scanner in Google Messages
+for 6 to 8 months: pairing is "sign in with the Google account, then match an
+emoji on the phone". Spike #26 (`cmd/gaia-spike`, build tag `gaiaspike`) paired
+on the first attempt with libgm v0.2611.0 and listed 31 conversations. The
+session ended after 2 minutes only because the user signed out the browser
+session the cookies came from. **The user chose (2026-11-30):** cookies pasted
+into a masked field in the app. No webview, no browser-profile reading, no stack
+change (Go, libgm, Fyne hold).
+
+This section **reverses** §4 "Google-account (non-QR) pairing out of scope" and
+amends §1, §6, §7 and §8. QR pairing stays in gmclient and the port, but is no
+longer offered in the UI (it cannot work for the user). Removing that code is a
+later cleanup.
+
+### 14.1 What libgm needs, and what we hold
+
+- libgm cannot sign in to Google. `StartGaiaPairing` returns `ErrNoCookies`
+  unless `AuthData` already holds the browser session cookies of a signed-in
+  google.com account. It derives the `SAPISIDHASH` header from `SAPISID`.
+- **Allow-list of cookies taken from the paste** (the mautrix connector's
+  list, the same as the spike): `SID, HSID, SSID, OSID, APISID, SAPISID` are
+  required, and `__Secure-1PSIDTS` is optional. Every other name in the paste is
+  dropped without being echoed. A value over 4 KiB is refused.
+- **These cookies are a session of the whole Google account** (Gmail, Drive,
+  Photos), not just Messages. They are the most sensitive thing the app will
+  ever hold, above today's `AuthData` keys. They are not a password, so the
+  AGENTS.md rule "no password stored" still holds, but every rule below exists
+  because of that blast radius.
+- **After pairing**, libgm keeps a cookie jar inside `AuthData` and updates it
+  from every Google response (`UpdateCookiesFromResponse`). In the spike, 3
+  cookies rotated twice in 2 minutes **without** any `AuthTokenRefreshed`. So the
+  session blob is the whole `AuthData` with its whole jar, and it must be
+  re-saved when the jar changes, not only on token refresh (§14.4).
+
+### 14.2 Port changes
+
+```go
+// internal/domain
+// GoogleCookies is the allow-listed cookie set from the user's paste. Every
+// formatting path prints "[redacted]" (as Secret, R-LG-5). Clear drops the map.
+type GoogleCookies struct{ /* unexported map[string]string */ }
+func NewGoogleCookies(m map[string]string) GoogleCookies
+func (GoogleCookies) Reveal() map[string]string // gmclient only
+func (*GoogleCookies) Clear()
+
+// PairingStep gains:
+PairingEmoji // Emoji holds the emoji to tap on the phone; replaces the previous one
+
+type PairingUpdate struct {
+    Step  PairingStep
+    QR    Secret  // PairingQR only (QR path, not used by the v1 UI)
+    Emoji string  // PairingEmoji only. Not key material, but never logged (R-LG)
+    Err   error   // PairingFailed: ErrWrongEmoji, ErrCookiesRejected, timeout, cancel...
+}
+
+type Messenger interface {
+    // StartGaiaPairing pairs through the Google account. gmclient takes its own
+    // copy of the cookies; the caller clears its copy. The channel yields one
+    // PairingEmoji, then PairingSucceeded or PairingFailed, then closes.
+    StartGaiaPairing(ctx context.Context, cookies GoogleCookies) (<-chan PairingUpdate, error)
+    // ...StartPairing (QR) and the rest unchanged
+}
+
+// new errors
+ErrWrongEmoji      // the user tapped another emoji on the phone (libgm ErrIncorrectEmoji)
+ErrCookiesRejected // Google refused the cookies (signed out, expired, wrong account)
+```
+
+- **One emoji per attempt.** A retry is a new `StartGaiaPairing` call, which
+  gives a new emoji. The UI offers "Try again" while it still holds the parsed
+  cookies, up to `config.GaiaPairAttempts` (3). After that, or on cancel, the
+  cookies are dropped and the user pastes again.
+- **Timeouts:** `config.GaiaConfigTimeout` (30 s) for `FetchConfig`, and
+  `config.GaiaConfirmTimeout` (3 min) for the phone tap. Both come from the spike.
+- `PairedPhoneID` must stay stable for a Gaia session. protocol-engineer checks
+  which `AuthData` field it hashes in Gaia mode (§6.3 already warns that
+  `SourceID` can be an e-mail address there; it is only ever hashed).
+- `Unpair` calls `libgm.UnpairGaia` when `AuthData.IsGoogleAccount()`,
+  otherwise the QR unpair.
+- `GaiaLoggedOut` maps to `ErrSessionRevoked` with `CauseAuth`. This already
+  exists (`events.go`, the R-KC-3 delete matrix): signing that Google session
+  out anywhere wipes the session and the cache.
+
+### 14.3 Cookie parsing lives in core, not in the UI
+
+New package `internal/gaiacookies` (no Fyne, no network), promoted from
+`cmd/gaia-spike/cookies.go` with its tests:
+
+- `Parse(paste []byte) (domain.GoogleCookies, missing []string, err error)`
+  accepts a JSON object of strings, or a browser "Copy as cURL" command
+  (`-H 'Cookie: …'` from Firefox, `-b '…'` from Chrome, in bash or Windows
+  quoting). It keeps only the allow-list, and its errors never contain any part
+  of the input.
+- The caller zeroes the paste buffer right after `Parse`. Go strings cannot be
+  zeroed: we drop every reference and accept the leftover heap copies (T8 scope).
+- A fuzz target `FuzzParse` must never panic and never return a name outside the
+  allow-list.
+
+### 14.4 Session persistence (amends §7 and R-KC)
+
+- **The blob** is `json.Marshal(AuthData)`, the cookie jar included. It goes in
+  the same keychain item, sealed as today (R-KC-4 file fallback unchanged). It
+  is about 2 to 4 KB larger than a QR session: protocol-engineer measures this;
+  the keychain limits are far above it.
+- **Re-save on change.** gmclient keeps a SHA-256 digest of the jar. It checks
+  it every `config.CookieCheckInterval` (60 s), after `AuthTokenRefreshed`, and
+  on `Close`. When the digest changes, it emits `SessionChanged`, and the
+  Controller saves as it already does. A crash loses at most 60 s of rotation.
+  Risk [unverified]: Google accepting a slightly older `__Secure-1PSIDTS` on the
+  next launch. QA covers it with a kill-and-relaunch step in the live runbook.
+- **The source browser session must stay signed in.** Signing it out revokes our
+  cookies (that is what ended the spike session). The pairing screen tells the
+  user to sign in in a **private window**, copy the request, and then **close
+  the window without signing out**. Revoking it later from Google Account
+  security ("Your devices") is the documented way to cut the app off.
+- **Logout order** (R-KC-5 unchanged in shape): `UnpairGaia` (best effort,
+  5 s), then always cache-key delete, cache wipe, session delete, store clear.
+  The message after logout also says: "You can also sign out this session in
+  your Google Account".
+
+### 14.5 Network: only Google, never a proxy
+
+- **Host allow-list (MUST):** gmclient's transport `Proxy` hook refuses every
+  request that is not HTTPS to `messages.google.com`,
+  `instantmessaging-pa.googleapis.com` or
+  `instantmessaging-pa.clients6.google.com` (the hosts libgm v0.2611.0 uses),
+  as in `cmd/gaia-spike/hosts.go`. The list is a constant in `config` and is
+  re-checked on every libgm upgrade (R-SC-1).
+- **No proxy from the environment (MUST):** today `httpSettings()` uses
+  `http.ProxyFromEnvironment`. With account cookies, an inherited `HTTPS_PROXY`
+  would hand them to a third party, so the hook never returns a proxy. This
+  applies to QR sessions too: one code path.
+- **Consent (R-CO-1 unchanged):** nothing is sent before the user pastes and
+  clicks "Connect". `FetchConfig` is the first request, after the click.
+- **Never `libgm.GetEmojiSVG`:** it builds a `fonts.gstatic.com` URL (R-CO-3).
+  The emoji is drawn locally (§14.6). `scripts/check-rules.sh` forbids the
+  symbol.
+
+### 14.6 Pairing UI (replaces the QR screen in v1)
+
+States: **Consent → Paste → Connecting → Emoji → Paired | Failed (retry)**.
+
+1. **Consent:** the spike's sentence, reworded for the app: the cookies give full
+   access to the whole Google account; they are kept in the system keychain and
+   sent only to Google; signing out that Google session, or logout here, revokes
+   them.
+2. **Paste:** step-by-step instructions (private window, messages.google.com,
+   sign in, developer tools, network, copy the `config` request as cURL, close the
+   window **without signing out**). Then a **masked** field
+   (`widget.Entry` with `Password = true`) and "Connect".
+   - [unverified] fyne-ui-engineer checks that a multi-line cURL paste survives
+     a Password entry. If not, a "Paste from clipboard" button reads the
+     clipboard once, straight into `Parse`, and nothing is shown.
+   - After the click, the field text and the paste buffer are dropped, and the
+     app clears the clipboard. The screen says that clipboard managers keep
+     history.
+   - The result is "N of 7 cookies found", plus the missing **names** only.
+     Never values.
+3. **Connecting:** a spinner, and Cancel.
+4. **Emoji:** the emoji large (about 96 px), "Tap this emoji in Google Messages
+   on your phone", a countdown to the 3-minute timeout, and Cancel.
+5. **Failed:** a reason class (wrong emoji, cookies rejected: sign in again,
+   timed out, network), and "Try again" while attempts remain.
+
+- **Emoji glyph gap (a TEST, MUST):** libgm's V1 list contains recent emoji
+  (🍋‍🟩 U+1F34B U+200D U+1F7E9, 🐦‍🔥 U+1F426 U+200D U+1F525, and others).
+  Fyne's bundled EmojiOneColor may not have them. If a glyph is missing, the user
+  sees a box on the one screen where they must match a picture. A unit test
+  renders every emoji of libgm's V0 and V1 lists with the app's fonts and fails
+  on any missing glyph. If any is missing, the fix is to **bundle** those
+  glyphs as local image resources (Noto Emoji, Apache 2.0, committed in the repo,
+  never fetched at run time) and draw them in place of the text. That is a few
+  KB, with no stack change.
+- No QR widget, and no QR code path is reachable from the v1 UI.
+
+### 14.7 Security (docs/security.md, security-engineer)
+
+- **New top asset:** the Google account cookies, more critical than `AuthData`.
+  Theft gives the whole Google account until the session is revoked.
+- **New R-GA rules** (replacing R-QR in v1): allow-list parse; never logged,
+  copied, written to disk or shown; held only in `GoogleCookies` (redacted
+  formatting) and in `AuthData`; dropped after pairing ends; the masked field;
+  clipboard clear; host allow-list; no proxy; no `GetEmojiSVG`.
+- **R-LG-4 canary** gains `CANARY-COOKIE-…`, driven through the fake Gaia flow,
+  and absent from logs and from every error string.
+- **T6** is rewritten from QR shoulder-surfing to cookie theft and paste
+  exposure. **T10 / R-CO-3** list the three Google hosts. **F1** (macOS keychain
+  ACL) now protects account cookies, so its priority rises at packaging.
+- The README states the trade-off in one sentence, and how to revoke.
+
+### 14.8 Tests (docs/test-strategy.md, QA)
+
+- `fake` gains a Gaia flow. `messengertest` covers: emoji then success; wrong
+  emoji; timeout; cancel during the emoji; cookies rejected; retry gives a new
+  emoji; `Unpair` on a Gaia session calls the Gaia unpair; `GaiaLoggedOut` ends
+  in Unpaired with `CauseAuth` and a wipe.
+- gmclient: the host allow-list blocks other hosts and plain http;
+  `HTTPS_PROXY` is ignored; a jar change triggers `SessionChanged` within the
+  interval; the blob round-trips with its cookies.
+- `gaiacookies`: the spike's table tests, plus `FuzzParse`.
+- UI: every pairing state; the paste field is empty after Connect; no value in
+  any label; the emoji glyph coverage test.
+- Live runbook (#18, restarted on Gaia): pair, list, send, then kill and
+  relaunch after more than 60 s (the rotation survives), logout (the device
+  disappears from the phone), and the network trace shows only the three hosts.
+
+### 14.9 Work breakdown (ticket: "Google Account (Gaia) pairing with in-app cookie paste (v1)")
+
+| # | Owner | Task | Depends on |
+|---|---|---|---|
+| G1 | security-engineer | docs/security.md: the new asset, R-GA rules, T6/T10/F1, canary; then review G2 to G4 | none (start now) |
+| G2 | protocol-engineer | §14.2, §14.4, §14.5 in gmclient and the port: `StartGaiaPairing`, emoji updates, attempts and timeouts, `UnpairGaia`, jar digest and `SessionChanged`, host allow-list, no proxy, `PairedPhoneID` check, blob size; fake and messengertest Gaia flow; check-rules bans `GetEmojiSVG` | none (start now); review by G1 |
+| G3a | go-core-engineer | §14.3 `internal/gaiacookies` from the spike, with tests and fuzz; the new `config` constants | none (start now) |
+| G3b | go-core-engineer | Controller and view: `StartGaiaPairing(paste)` (parse, zero, hand over, retry budget), consent version bumped so consent is asked again, logout message (§14.4) | G2 port signature, G3a |
+| G4 | fyne-ui-engineer | §14.6 screens and states, masked field (check the multi-line paste), clipboard clear, emoji glyph coverage test, bundling of missing glyphs if needed, remove the QR screen from the flow, README sentence | G3b view signature (can start against the fake once G2's port is merged) |
+| G5 | qa-engineer | docs/test-strategy.md (§14.8), live runbook steps, then the #18 live run on Gaia and the network trace | G2 to G4 merged |
+| G6 | release-engineer | delete `cmd/gaia-spike` once G3a is in; commit the docs | G3a |
+
+Order: G1, G2 and G3a in parallel → G3b → G4 → G5 (#18) → v0.1.0-pre.1. Rough
+size: G2 M, G3a S, G3b S, G4 M, G1 S to M, G5 M; about 2 engineer-weeks in total.
