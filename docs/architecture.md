@@ -99,8 +99,9 @@ A single native Go binary for Linux and macOS:
 ## 4. v1 scope
 
 In scope:
-- Google-account (Gaia) pairing with pasted cookies and the emoji match (§14),
-  automatic reconnect on launch from the keychain session.
+- Google-account (Gaia) pairing with pasted cookies and the emoji match (§14).
+  On launch the app starts paused on the cache, and "Use here" connects with
+  the keychain session (§15.3).
 - Conversation list, sorted by last activity, shown **from the cache at launch**
   and then refreshed from the phone.
 - Thread view: paged from the cache (scrolling up loads older pages), plus new
@@ -284,7 +285,8 @@ launch -> open cache (key from keychain) -> render cached list immediately
   │                 -> StartPairing -> QR shown (refreshes) -> PairSuccessful
   │                 -> SessionChanged -> session.Save(SessionBlob)
   │                 -> Disconnect, wait ≥ 2 s (or the phone unpairs us) -> Connecting
-  └─ found ──────> Connecting -> Connect -> Ready
+  └─ found ──────> Paused{StartedPaused} (cache only; §15.3)
+                    -> "Use here" -> Connecting -> Connect -> Ready
 Ready: ListConversations -> cache upsert -> store window -> list view
        select conv -> cache page shown at once -> FetchMessages -> merge -> refresh
        Events(): MessageReceived/Status -> cache upsert -> store window -> UI refresh
@@ -854,8 +856,9 @@ later cleanup.
   google.com account. It derives the `SAPISIDHASH` header from `SAPISID`.
 - **Allow-list of cookies taken from the paste** (the mautrix connector's
   list, the same as the spike): `SID, HSID, SSID, OSID, APISID, SAPISID` are
-  required, and `__Secure-1PSIDTS` is optional. Every other name in the paste is
-  dropped without being echoed. A value over 4 KiB is refused.
+  required, and `__Secure-1PSIDTS` is optional (a `config` list, R-GA-2). Every
+  other name in the paste is dropped without being echoed. A paste over 64 KiB
+  or a value over 4 KiB is refused.
 - **These cookies are a session of the whole Google account** (Gmail, Drive,
   Photos), not just Messages. They are the most sensitive thing the app will
   ever hold, above today's `AuthData` keys. They are not a password, so the
@@ -865,7 +868,10 @@ later cleanup.
   from every Google response (`UpdateCookiesFromResponse`). In the spike, 3
   cookies rotated twice in 2 minutes **without** any `AuthTokenRefreshed`. So the
   session blob is the whole `AuthData` with its whole jar, and it must be
-  re-saved when the jar changes, not only on token refresh (§14.4).
+  re-saved when the jar changes, not only on token refresh (§14.4). Google also
+  sets and rotates cookies that were never pasted (`SIDCC`, `__Secure-1PSIDCC`,
+  `__Secure-3PSIDCC`) within minutes. The jar keeps **every** cookie libgm
+  holds, not only the 7 pasted ones.
 
 ### 14.2 Port changes
 
@@ -897,9 +903,29 @@ type Messenger interface {
 }
 
 // new errors
-ErrWrongEmoji      // the user tapped another emoji on the phone (libgm ErrIncorrectEmoji)
-ErrCookiesRejected // Google refused the cookies (signed out, expired, wrong account)
+ErrWrongEmoji       // the user tapped another emoji on the phone
+ErrCookiesRejected  // Google refused the cookies (signed out, expired, not allowed)
+ErrNoPhoneOnAccount // no phone with Google Messages on this account, or it is gone
+ErrPhoneUnreachable // the phone did not answer (inactive for over 48 h, not responding)
+ErrPairingCancelled // the user declined on the phone ("this is not me")
+ErrPairingTimeout   // the phone tap did not come in time
 ```
+
+**Error mapping** (libgm v0.2611.0, the same as the spike and the bridge's
+`login.go`; protocol-engineer, #26):
+
+| Stage | libgm result | Port error |
+|---|---|---|
+| FetchConfig / Start | `RequestError` type 16 or HTTP 401, a FetchConfig failure, `ErrCallerNoPermission` | `ErrCookiesRejected` |
+| Start | `ErrNoCookies` | `ErrInvalidArgument` (a bug: no cookies passed) |
+| Start | `ErrNoDevicesFound`, `ErrPhoneNotFound` | `ErrNoPhoneOnAccount` |
+| Start | `ErrPairingInitTimeout` (alone, with `ErrPhoneInactive` or with `ErrHadMultipleDevices`) | `ErrPhoneUnreachable` |
+| Finish | `ErrIncorrectEmoji` | `ErrWrongEmoji` |
+| Finish | `ErrPairingCancelled` | `ErrPairingCancelled` |
+| Finish | `ErrPairingTimeout` (any code), or the ctx deadline | `ErrPairingTimeout` |
+| Finish | "unknown error pairing: %d/%s", or an unsupported key-derivation or verification version | `ErrProtocol`, with the numeric codes in a count-only diagnostic |
+| any | ctx cancel | `context.Canceled` (no message) |
+| after pairing | `GaiaLoggedOut` | `ErrSessionRevoked`, `CauseAuth` |
 
 - **One emoji per attempt.** A retry is a new `StartGaiaPairing` call, which
   gives a new emoji. The UI offers "Try again" while it still holds the parsed
@@ -934,10 +960,20 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
 ### 14.4 Session persistence (amends §7 and R-KC)
 
 - **The blob** is `json.Marshal(AuthData)`, the cookie jar included. It goes in
-  the same keychain item, sealed as today (R-KC-4 file fallback unchanged). It
-  is about 2 to 4 KB larger than a QR session: protocol-engineer measures this;
-  the keychain limits are far above it.
-- **Re-save on change.** gmclient keeps a SHA-256 digest of the jar. It checks
+  the same keychain item as today, as `base64(zlib(AuthData))` (§3.9), and
+  nowhere else (R-GA-1). With no usable keychain (`ErrUnavailable`), the session
+  is memory-only. It is about 2 to 4 KB larger than a QR session:
+  protocol-engineer measures this, and the R-KC-7 macOS size round-trip is
+  re-run with a full Gaia `AuthData` and reports the margin. go-keyring on
+  darwin refuses a command over 4,096 bytes (`ErrSetDataTooBig`), and the blob
+  is base64-encoded twice, so a large jar can cross that limit. If the
+  round-trip shows little or no margin, the pre-approved §3.9 envelope
+  encryption is turned on (R-KC-8: a 256-bit key in the keychain, the session
+  in an AES-256-GCM 0600 file). The keychain stays mandatory. That is G2's
+  call, with the measured margin, and a protocol-engineer + security-engineer
+  sign-off.
+- **Re-save on change (R-GA-6).** One save is always the whole jar, never a
+  partial one. gmclient keeps a SHA-256 digest of the jar. It checks
   it every `config.CookieCheckInterval` (60 s), after `AuthTokenRefreshed`, and
   on `Close`. When the digest changes, it emits `SessionChanged`, and the
   Controller saves as it already does. A crash loses at most 60 s of rotation.
@@ -948,23 +984,27 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
   user to sign in in a **private window**, copy the request, and then **close
   the window without signing out**. Revoking it later from Google Account
   security ("Your devices") is the documented way to cut the app off.
-- **Logout order** (R-KC-5 unchanged in shape): `UnpairGaia` (best effort,
-  5 s), then always cache-key delete, cache wipe, session delete, store clear.
-  The message after logout also says: "You can also sign out this session in
-  your Google Account".
+- **Fatal (R-GA-7):** `GaiaLoggedOut`, or a 401/403 that is still there after
+  the R-KC-3 checks, wipes in the R-CA-7 order and returns to the consent screen.
+- **Logout order (R-GA-8, R-KC-5 shape):** `UnpairGaia` (best effort, 5 s), then
+  always cache-key delete, cache wipe, session delete, store clear. **Logout
+  does not revoke the Google session.** The screen after logout says so, and
+  says how to sign that session out in the Google account (F14).
 
 ### 14.5 Network: only Google, never a proxy
 
-- **Host allow-list (MUST):** gmclient's transport `Proxy` hook refuses every
-  request that is not HTTPS to `messages.google.com`,
-  `instantmessaging-pa.googleapis.com` or
-  `instantmessaging-pa.clients6.google.com` (the hosts libgm v0.2611.0 uses),
-  as in `cmd/gaia-spike/hosts.go`. The list is a constant in `config` and is
-  re-checked on every libgm upgrade (R-SC-1).
-- **No proxy from the environment (MUST):** today `httpSettings()` uses
-  `http.ProxyFromEnvironment`. With account cookies, an inherited `HTTPS_PROXY`
-  would hand them to a third party, so the hook never returns a proxy. This
-  applies to QR sessions too: one code path.
+- **Host allow-list (R-GA-5, MUST):** a guard in the transport given to libgm
+  refuses every request, redirects included, that is not HTTPS to
+  `messages.google.com`, `instantmessaging-pa.googleapis.com` or
+  `instantmessaging-pa.clients6.google.com` (the hosts libgm v0.2611.0 uses).
+  The list is a constant in `config` and is re-checked on every libgm upgrade
+  (R-SC-1). A lookalike-host test.
+- **Proxy:** the guard runs **first**, then `http.ProxyFromEnvironment`, so the
+  user's system proxy policy still applies (AGENTS.md: respect system policies).
+  Through an HTTPS proxy, TLS stays end to end with Google. `check-rules`:
+  `HTTPProxy` and `Transport` are set only in the guard file, and
+  `http.DefaultClient`, `http.Get` and `http.Post` are forbidden (security-engineer
+  adds this when G2 lands). *(This replaces the spike's "never a proxy".)*
 - **Consent (R-CO-1 unchanged):** nothing is sent before the user pastes and
   clicks "Connect". `FetchConfig` is the first request, after the click.
 - **Never `libgm.GetEmojiSVG`:** it builds a `fonts.gstatic.com` URL (R-CO-3).
@@ -975,20 +1015,23 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
 
 States: **Consent → Paste → Connecting → Emoji → Paired | Failed (retry)**.
 
-1. **Consent:** the spike's sentence, reworded for the app: the cookies give full
-   access to the whole Google account; they are kept in the system keychain and
-   sent only to Google; signing out that Google session, or logout here, revokes
-   them.
+1. **Consent (R-GA-4), before the field is enabled:** the cookies give full
+   access to the whole Google account; they stay in the system keychain and are
+   sent only to Google Messages; **logging out here does not revoke them, and
+   signing out that browser session does**; use a private window. Plus the
+   R-CO-1 metadata line. No socket before submit.
 2. **Paste:** step-by-step instructions (private window, messages.google.com,
    sign in, developer tools, network, copy the `config` request as cURL, close the
    window **without signing out**). Then a **masked** field
-   (`widget.Entry` with `Password = true`) and "Connect".
+   (`widget.NewPasswordEntry`, with no Copy or Cut, R-GA-3) and "Connect". It is
+   the only way in: no webview, no browser cookie store, no file import
+   (R-GA-11).
    - [unverified] fyne-ui-engineer checks that a multi-line cURL paste survives
      a Password entry. If not, a "Paste from clipboard" button reads the
      clipboard once, straight into `Parse`, and nothing is shown.
-   - After the click, the field text and the paste buffer are dropped, and the
-     app clears the clipboard. The screen says that clipboard managers keep
-     history.
+   - After the click, the field text, **its undo history** (Fyne ≥ 2.6 entry
+     undo, F13) and the paste buffer are cleared, and the app clears the system
+     clipboard. The screen says that clipboard managers keep history.
    - The result is "N of 7 cookies found", plus the missing **names** only.
      Never values.
 3. **Connecting:** a spinner, and Cancel.
@@ -1012,15 +1055,15 @@ States: **Consent → Paste → Connecting → Emoji → Paired | Failed (retry)
 
 - **New top asset:** the Google account cookies, more critical than `AuthData`.
   Theft gives the whole Google account until the session is revoked.
-- **New R-GA rules** (replacing R-QR in v1): allow-list parse; never logged,
-  copied, written to disk or shown; held only in `GoogleCookies` (redacted
-  formatting) and in `AuthData`; dropped after pairing ends; the masked field;
-  clipboard clear; host allow-list; no proxy; no `GetEmojiSVG`.
+- **Rules R-GA-1 to R-GA-11** (docs/security.md amendment A2; R-QR and T6 are
+  dormant): storage (1), allow-list (2), field (3), consent (4), hosts (5),
+  re-save (6), fatal wipe (7), logout (8), local emoji (9), canary (10), only
+  way in (11). **R-PR-1 is raised to MUST** (dumpable 0, `RLIMIT_CORE` 0).
+  Threats T13 to T16 are added.
 - **R-LG-4 canary** gains `CANARY-COOKIE-…`, driven through the fake Gaia flow,
   and absent from logs and from every error string.
-- **T6** is rewritten from QR shoulder-surfing to cookie theft and paste
-  exposure. **T10 / R-CO-3** list the three Google hosts. **F1** (macOS keychain
-  ACL) now protects account cookies, so its priority rises at packaging.
+- **T10 / R-CO-3** list the three Google hosts. **F1** (macOS keychain ACL)
+  now protects account cookies, so its priority rises at packaging.
 - The README states the trade-off in one sentence, and how to revoke.
 
 ### 14.8 Tests (docs/test-strategy.md, QA)
@@ -1053,3 +1096,162 @@ States: **Consent → Paste → Connecting → Emoji → Paired | Failed (retry)
 
 Order: G1, G2 and G3a in parallel → G3b → G4 → G5 (#18) → v0.1.0-pre.1. Rough
 size: G2 M, G3a S, G3b S, G4 M, G1 S to M, G5 M; about 2 engineer-weeks in total.
+
+## 15. Several machines, one active, take-over (#28, decided 2026-11-30)
+
+**Requirement (user):** the app runs on several machines, but only one is active
+at a time. The others show "Paused: active on another device", offer "Use here",
+and do no sync and no send while paused.
+
+**libgm facts** (v0.2611.0, protocol-engineer, verified in source unless marked):
+- Alert `BROWSER_INACTIVE` means another client took the session.
+  `BROWSER_INACTIVE_FROM_TIMEOUT` and `_FROM_INACTIVITY` are **not** a take-over.
+  `BROWSER_ACTIVE` means we are active again.
+- `SetActiveSession` takes the session. **`Client.Connect` always calls it**
+  about 3 s after connecting (`postConnect`), so any connect or reconnect steals
+  the session. Nothing answers "who is active?".
+- Every pairing creates its own device entry on the phone. Two Gaia pairings
+  should coexist, one active at a time (**unverified for our app**: the
+  two-machine live test confirms it).
+- The phone confirms a take-over. The case of an offline phone is unverified.
+
+### 15.1 Each machine pairs separately (decided; sharing is rejected)
+
+- **Every machine has its own pairing:** its own cookie paste, from its own
+  private-window sign-in (so its own Google session), its own `AuthData`, its own
+  device entry on the phone, its own keychain item and its own cache key.
+  Revoking one machine (signing out its Google session, or removing its device on
+  the phone) leaves the others alone.
+- **Sharing one session is rejected.** Two clients refreshing the same
+  `AuthData` race and can get the device unpaired (R-PR-3). The account cookies
+  would have to travel between machines. One revoke would kill every machine.
+  And the phone would see a single device, so "active elsewhere" would not exist.
+- **MUST:** the session blob is never exported, imported, copied or synced. The
+  keychain item must not be synchronizable (iCloud Keychain on macOS; go-keyring
+  writes local generic passwords: verified by security-engineer, R-MM-1). The
+  cache key is the same.
+- **The blob is bound to the machine (R-MM-2, F16).** The user's own tools can
+  recreate a shared session behind our back: a synced password database, a
+  Migration Assistant copy of the login keychain, or a restored backup. So the
+  saved session carries `HMAC("dev.messagesnative.app/machine/v1", OS machine
+  ID)` (`/etc/machine-id`, or `IOPlatformUUID` on macOS; never a random ID in
+  preferences, which migrate too), and the keychain account name is derived from
+  it. A blob from another machine is **never used and never deleted** (a delete
+  could sync back and unpair the other machine). The app shows "This session
+  belongs to another computer. Pair this one." Owner: go-core-engineer (session
+  load, M2).
+- **No remote erase.** Revoking a machine stops its access to new messages and
+  to the account. It does not erase that machine's local cache; only that
+  machine can (its next "Use here" wipes, R-GA-7). The README must not promise
+  remote erase.
+
+### 15.2 States
+
+The domain keeps `StateActiveElsewhere` and gives it a meaning: **Paused**. It
+gains a cause, so the UI can tell why.
+
+```
+                 BROWSER_INACTIVE (displaced)
+   Ready ───────────────────────────────────────> Paused{CauseDisplaced}
+   (Active)       gmclient DISCONNECTS, keeps the session    │
+     ▲                                                       │ "Use here"
+     │  first data or BROWSER_ACTIVE                         ▼
+     └──────────────────────────────────────── TakingOver (Connect → SetActiveSession)
+                                                     │ no confirmation in
+                                                     │ config.TakeOverTimeout (30 s)
+                                                     ▼
+                                           Paused{CauseTakeOverFailed}: notice
+                                           "The phone did not confirm. Try again."
+   launch, under the start policy (§15.3) ──> Paused{CauseStartedPaused}
+   BROWSER_INACTIVE_FROM_TIMEOUT / _FROM_INACTIVITY ──> stay Ready: re-arm with
+                                                       SetActiveSession (no pause)
+```
+
+- **A paused machine is disconnected, by design.** If it stayed connected, any
+  network blip would make libgm reconnect, and the reconnect would silently take
+  the session back (`postConnect`). The two machines would then steal it from
+  each other in a loop. Disconnecting also stops the long-poll, which saves
+  memory and battery.
+- **Nothing automatic ever takes the session from another machine.** The
+  watchdog, reconnect-on-network-change and wake-from-sleep act only while the
+  machine is Active (Ready, Reconnecting, PhoneOffline). Only "Use here" leaves
+  Paused.
+- `UseHere()` on a paused, disconnected client means `Connect`. On a connected
+  one it is `SetActiveSession`, as today.
+- Today's code maps all three INACTIVE alerts to ActiveElsewhere
+  (`gmclient/events.go handleAlert`). That is fixed: only `BROWSER_INACTIVE`
+  pauses.
+
+### 15.3 Start policy: always start paused (user decision, 2026-11-30)
+
+Because connecting steals the session, **a launch never connects.** The app
+opens on the cache in `Paused{CauseStartedPaused}`, with a clear "Use here"
+action. "Use here" connects; libgm's `postConnect` calls `SetActiveSession`; the
+other machine gets `BROWSER_INACTIVE` and pauses (§15.2).
+
+- **Wake from sleep and network changes** follow the same rule as
+  displacement: an Active machine may reconnect, which is its own session coming
+  back. A Paused machine never connects by itself.
+- **Right after pairing** the machine connects (that is the user acting on that
+  machine), so a fresh pairing is Active.
+- **Rejected:** "resume as left" (the architect's recommendation) and "last
+  launched wins". An **"auto-connect on launch" setting** may come after v1. It
+  is not in v1: nothing needs it, and it would bring back the silent steal the
+  user ruled out.
+- No new preference is stored. The start state is always Paused.
+
+### 15.4 What a paused machine does
+
+| Area | While Paused |
+|---|---|
+| Network | None: disconnected. No requests, no photo fetches, and no cookie rotation (the jar was saved when it was displaced) |
+| Cache | Fully readable: list, threads, pins, photos. No writes from the phone (nothing arrives) |
+| Compose / send | Composer disabled, with the hint "Paused. Use here to send". Nothing new is queued |
+| Outbox | Existing items stay Queued and are not drained. After a take-over they drain under the normal rules (§11.5; R-CA-9 holds because the pairing is this machine's own) |
+| Notifications | None (out of v1 scope anyway; a paused machine never emits any) |
+| UI | A status bar banner "Paused: Messages is active on another device", with the "Use here" button. A spinner while TakingOver. The TakeOverFailed notice |
+| After a take-over | The usual Ready path: refresh the list, then the open thread from the phone; the cache catches up with what came in elsewhere |
+
+### 15.5 Interactions
+
+- **GaiaLoggedOut or a revoke** reaches only a connected machine. A paused
+  machine finds out at its next "Use here": the connect fails with 401 or
+  `GaiaLoggedOut`, then R-GA-7 wipes in the R-CA-7 order and shows the consent
+  screen. Until then its cache stays readable on that machine. Security-engineer
+  rules on whether that is acceptable (my view: yes, within T8; it is the
+  user's own machine and the cache key is in their keychain).
+- **Pairing a new machine** makes it active (its connect steals). The old
+  machine gets `BROWSER_INACTIVE` and pauses. Nothing else is needed.
+- **Logout on one machine** unpairs only that machine's device and wipes only
+  that machine. The others are untouched.
+- **The single-instance lock** (R-PR-3) stays per machine. It is unrelated.
+
+### 15.6 Work breakdown (ticket: "Multi-machine: one active client, others paused, take-over")
+
+| # | Owner | Task | Depends on |
+|---|---|---|---|
+| M1 | protocol-engineer | Split the alerts (only `BROWSER_INACTIVE` pauses; the others re-arm). On displaced: disconnect and keep the session, with no reconnect or watchdog. `UseHere` connects when paused; take-over timeout; `ConnCause` values (Displaced, StartedPaused, TakeOverFailed); fake and messengertest | G2 (same gmclient files) |
+| M2 | go-core-engineer | Start paused (§15.3): `Start()` never calls Connect when a session exists; it goes to Paused{StartedPaused}. Wake and network reconnects only while Active. Connect right after pairing. No drain or photo fetch while paused. Remove the auto-connect step of §7 ("found → Connecting"). Machine binding of the session (R-MM-2): the bound keychain account, and a foreign blob ignored, never deleted, with its notice | M1 |
+| M3 | fyne-ui-engineer | Paused banner text, composer disabled while paused, TakingOver spinner, TakeOverFailed notice, uipreview states | M2 (can start against the fake after M1) |
+| M4 | security-engineer | Review §15: no blob export or sync, non-synchronizable keychain item (macOS check), the paused cache after a remote revoke, no automatic take-over (a test) | none (start now) |
+| M5 | qa-engineer | Tests: alert split, take-over timeout. R-MM-3: in every Paused cause, a network change, a wake, watchdog ticks, the reconnect timer, a launch, and an outbox ready to drain give 0 Connect, 0 SetActiveSession, no photo request and no cookie save. A foreign-machine blob test (R-MM-2). Two-machine live test (two pairings coexist, take-over both ways, phone offline during take-over, sleep and wake) folded into the #18 run | M1 to M3, with G5 |
+
+Size: M1 M, M2 S, M3 S, M4 S, M5 M; about 1 engineer-week on top of §14.
+
+### 15.7 Combined order for #27 (Gaia pairing, §14.9) and #28 (§15.6)
+
+1. **Now, in parallel:** G1 + M4 (security-engineer), G2 (protocol-engineer),
+   G3a (go-core-engineer).
+2. **After G2:** M1 (protocol-engineer, the same gmclient files) and G3b
+   (go-core-engineer).
+3. **After G3b and M1:** M2 (go-core-engineer); G6 removes `cmd/gaia-spike`.
+4. **After M2:** G4 + M3 (fyne-ui-engineer, one pass over the pairing screen,
+   the status bar and the composer).
+5. **After everything is merged:** G5 + M5 (qa-engineer): the test strategy, then
+   the #18 live run on Gaia, with the two-machine test: two pairings coexist,
+   both start paused, take-over both ways, phone offline during a take-over,
+   sleep and wake, and a kill and relaunch after more than 60 s.
+6. Then v0.1.0-pre.1.
+
+Total: about 3 engineer-weeks, with protocol-engineer on the critical path
+(G2 → M1).
