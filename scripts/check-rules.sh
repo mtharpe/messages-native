@@ -40,6 +40,25 @@ forbid "remote avatar fetch, R-CO-3" 'DownloadAvatar|AvatarURL|AvatarUrl'
 # Fyne Preferences/Storage put data on disk (R-AR-1, F6): only the one file
 # that reads the allow-list config.PreferenceKeys may touch them.
 forbid "Fyne Preferences/Storage outside internal/ui/preferences.go, R-AR-1" '\.Preferences\(\)|\.Storage\(\)' --exclude='preferences.go'
+# Spike #26 handles whole-Google-account cookies: it must stay out of every
+# build except an explicit `-tags gaiaspike`, and no build/release path may set it.
+GAIA_SPIKE_DIR=cmd/gaia-spike
+GAIA_SPIKE_TAG='//go:build gaiaspike'
+if [[ -d "$GAIA_SPIKE_DIR" ]]; then
+  while IFS= read -r -d '' file; do
+    if [[ "$(head -n 1 "$file")" != "$GAIA_SPIKE_TAG" ]]; then
+      echo "FORBIDDEN (gaia spike file without '$GAIA_SPIKE_TAG' on line 1, #26):"
+      echo "$file"
+      status=1
+    fi
+  done < <(find "$GAIA_SPIKE_DIR" -name '*.go' -print0)
+fi
+tag_hits=$(grep -rn 'gaiaspike' .github scripts packaging Makefile 2>/dev/null | grep -v '^scripts/check-rules.sh:' || true)
+if [[ -n "$tag_hits" ]]; then
+  echo "FORBIDDEN (gaiaspike tag in a build, CI or release path, #26):"
+  echo "$tag_hits"
+  status=1
+fi
 
 if [[ $status -eq 0 ]]; then
   echo "check-rules: OK"
