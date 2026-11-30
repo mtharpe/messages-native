@@ -22,7 +22,7 @@ case "$REMOTE_WORK_DIR" in
   /home/sprite/?*) ;;
   *) echo "refusing REMOTE_WORK_DIR=$REMOTE_WORK_DIR (must be a subdirectory of /home/sprite)" >&2; exit 2 ;;
 esac
-case "$REMOTE_WORK_DIR" in *\'*|*\"*|*" "*) echo "refusing REMOTE_WORK_DIR with quotes or spaces" >&2; exit 2 ;; esac
+case "$REMOTE_WORK_DIR" in *..*|*\'*|*\"*|*" "*) echo "refusing REMOTE_WORK_DIR with .., quotes or spaces" >&2; exit 2 ;; esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 go_version="$(tr -d '[:space:]' < "$repo_root/.go-version")"
@@ -71,12 +71,12 @@ sync_tree() {
   # Files deleted locally but still tracked would make tar fail; skip anything not on disk.
   (cd "$repo_root" && git ls-files -co --exclude-standard -z \
       | while IFS= read -r -d '' path; do [ -e "$path" ] && printf '%s\0' "$path"; done \
-      | grep -zv -e '^\.agentsroom/' -e '^\.mcp\.json$' \
+      | grep -zvE -e '^\.agentsroom/' -e '^\.mcp\.json$' \
           -e '(^|/)\.env($|\.)' -e '\.(pem|key|p12|authdata)$' -e '(^|/)id_(rsa|ed25519|ecdsa)' \
       | tar --null -T - -czf -) \
     | sprite_exec --stdin -- bash -c "rm -rf '$REMOTE_WORK_DIR' && mkdir -p '$REMOTE_WORK_DIR' && tar -xzf - -C '$REMOTE_WORK_DIR'" \
       2> >(grep -v 'bind: warning' >&2)
-  echo "synced ${count} paths to ${SPRITE_NAME}:${REMOTE_WORK_DIR}"
+  echo "sync candidates: ${count} paths to ${SPRITE_NAME}:${REMOTE_WORK_DIR}"
 }
 
 # The sprite user holds CAP_DAC_OVERRIDE, so tests that expect a chmod-0500 directory to deny
