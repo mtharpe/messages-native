@@ -693,9 +693,19 @@ bytes into a small, trusted thumbnail:
    Re-encoding also strips EXIF, including GPS, from contact photos: nothing but
    pixels survives.
 7. **Serial:** one decode at a time on the Controller's avatar worker. The peak
-   transient allocation is bounded by step 3: about 4 MB for 8-bit RGBA, and
-   **about 8 MB** for a 16-bit PNG decoded to RGBA64 at 1,024 × 1,024. It is then
-   released.
+   transient allocation is bounded by step 3 plus the scaler's work buffer
+   (`AvatarSide` × source height × 32 B, 3.75 MiB at 1,024 px). Measured at
+   1,024² (#21 T2 and code review): about 5.3 MB for a baseline 8-bit JPEG,
+   about 12 MB for a 16-bit PNG, and **about 20 MB worst case** for a
+   progressive 4:4:4 JPEG (15.0 MiB) or an ADAM7-interlaced 16-bit PNG
+   (16.1 MiB), each plus the scaler. It is released after the call and does not
+   change the steady figure of §13.5. A test pins the worst case.
+   Progressive JPEG and interlaced PNG stay **accepted**: common encoders emit
+   them, and refusing them would silently show initials for those contacts.
+   The lever, if the transient cost ever matters, is `AvatarMaxSide`, not the
+   format: at 512 px every figure falls by about 4×. It stays at 1,024 until
+   real thumbnail dimensions, seen in a live check that happens anyway, show
+   they all fit in 512 px (no dedicated session or probe for this).
 
 The UI receives only `image.Image` values decoded from **our own** re-encoded
 JPEG, by the same package (`avatar.Decode`, JPEG only, with the same limits as
@@ -776,7 +786,9 @@ never decodes bytes from the phone: no `NewImageFromReader`, `FromResource` or
   - a valid 2,000 × 1,500 JPEG, which is rejected by the side limit;
   - a JPEG with a small first SOF and a larger second SOF: Go's decoder refuses
     multiple SOF markers, and the test pins that behaviour;
-  - a 16-bit PNG at 1,024 × 1,024: accepted, and the test pins the ~8 MB peak;
+  - a 16-bit PNG at 1,024 × 1,024: accepted, and the test pins the ~12 MB peak (canvas + scaler);
+  - a progressive 4:4:4 JPEG and an ADAM7-interlaced 16-bit PNG at 1,024²:
+    accepted, and the test pins the ~20 MB worst-case peak;
   - gmclient: a response with an ID that was not requested (dropped), and a
     request of `AvatarBatchSize + 1` IDs (refused);
   - a 96 × 96 JPEG and a 512 × 512 PNG: accepted, 120 px out, ≤ 16 KiB;
