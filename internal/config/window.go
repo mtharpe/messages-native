@@ -18,6 +18,9 @@ const (
 	MaxPinned = 6
 	// MemoryLimitBytes is the soft limit given to debug.SetMemoryLimit.
 	MemoryLimitBytes = 100 << 20
+	// GCPercent replaces the default GOGC of 100: the heap grows to about
+	// 1.5x the live data before a GC instead of 2x (#25).
+	GCPercent = 50
 )
 
 // Network timing of the app controller.
@@ -32,6 +35,14 @@ const (
 	RequestTimeout = 30 * time.Second
 	// MaintainDelay lets the first paint happen before cache maintenance.
 	MaintainDelay = 3 * time.Second
+	// IdleReleaseAfter: once nothing happened for this long, freed memory is
+	// handed back to the OS (once per idle period, see memtrim.Release). It
+	// costs one GC of a few ms; activity is Controller changes plus
+	// Controller.Touch from the UI's key and scroll handlers. If typing jank is
+	// ever reported, raise this first (#25 review L1).
+	IdleReleaseAfter = 2 * time.Second
+	// IdleReleaseCheck is how often the idle release looks.
+	IdleReleaseCheck = time.Second
 )
 
 // Outbox rules (docs/architecture.md §11.5, docs/security.md R-CA-9).

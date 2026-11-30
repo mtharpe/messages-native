@@ -1,5 +1,11 @@
 package ui
 
+import (
+	"fmt"
+
+	"messages-native/internal/config"
+)
+
 // User-facing strings. Plain text only; no Google product name or branding.
 const (
 	appName = "Messages Native"
@@ -44,6 +50,15 @@ const (
 	signedOutNotice = "You were signed out because the pairing was removed or expired. Connect again to pair."
 	tryAgainStatus  = "Try again"
 
+	pinLocalText    = "Pin (on this computer only)"
+	unpinText       = "Unpin"
+	unpinLocalText  = "Unpin (on this computer only)"
+	pinnedLocalNote = "Pinned on this computer only"
+
+	conversationMenuTitle = "Conversation"
+	pinOpenItem           = "Pin conversation"
+	unpinOpenItem         = "Unpin conversation"
+
 	accountMenuTitle = "Account"
 	logoutItem       = "Log out…"
 	clearCacheItem   = "Clear local cache…"
@@ -76,3 +91,7 @@ const (
 	resendBody    = "This message may already have been sent. Send it again?"
 	resendConfirm = "Send again"
 )
+
+// pinFullText is the disabled Pin item when the header is full; the limit
+// comes from config.MaxPinned so the label cannot drift from the rule.
+var pinFullText = fmt.Sprintf("Pin (header full, %d max)", config.MaxPinned)

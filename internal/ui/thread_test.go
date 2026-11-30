@@ -327,3 +327,28 @@ func TestDeleteUnconfirmed(t *testing.T) {
 	tv.drop(lastMessage(tv))
 	h.waitFor("removed", func() bool { return messageCount(tv) == before-1 })
 }
+
+// QA #16: a status-only change must redraw the changed row, not rebuild the
+// whole list (a full List.Refresh rebinds every visible row).
+func TestStatusChangeDoesNotRebuildRows(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	h.queue.drain()
+	h.backend.SetState(domain.StateReconnecting)
+	h.waitFor("Reconnecting", func() bool { return h.shell.status.label.Text == statusReconnecting })
+	h.shell.main.composer.entry.SetText("queued then sent")
+	h.shell.main.composer.submit()
+	h.waitFor("queued", func() bool { return lastMessage(tv).Status == domain.StatusQueued })
+	h.queue.drain()
+	before := tv.fullRefreshes
+	h.backend.SetState(domain.StateReady) // Queued -> Sending -> Sent -> Delivered, same rows
+	h.waitFor("delivered", func() bool { return lastMessage(tv).Status == domain.StatusDelivered })
+	h.queue.drain()
+	if tv.fullRefreshes != before {
+		t.Fatalf("status updates caused %d full list rebuilds", tv.fullRefreshes-before)
+	}
+	row := renderedRowFor(h.window, tv.items[len(tv.items)-1])
+	if row == nil || row.meta.seg.Text == statusTextQueued {
+		t.Fatal("the changed row was not redrawn")
+	}
+}

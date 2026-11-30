@@ -19,10 +19,14 @@ type avatar struct {
 	widget.BaseWidget
 	initials string
 	fill     color.Color
+	sizeName fyne.ThemeSizeName // diameter
 }
 
-func newAvatar() *avatar {
-	a := &avatar{}
+func newAvatar() *avatar { return newAvatarSized(mntheme.SizeNameAvatar) }
+
+// newAvatarSized is an avatar whose diameter is the theme size sizeName.
+func newAvatarSized(sizeName fyne.ThemeSizeName) *avatar {
+	a := &avatar{sizeName: sizeName}
 	a.ExtendBaseWidget(a)
 	return a
 }
@@ -38,7 +42,7 @@ func (a *avatar) set(convID, name string) {
 }
 
 func (a *avatar) MinSize() fyne.Size {
-	return fyne.NewSquareSize(mntheme.SizeOf(mntheme.SizeNameAvatar))
+	return fyne.NewSquareSize(mntheme.SizeOf(a.sizeName))
 }
 
 func (a *avatar) CreateRenderer() fyne.WidgetRenderer {

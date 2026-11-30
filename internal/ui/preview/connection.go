@@ -45,6 +45,10 @@ func (b *Backend) syncAfterReady(ctx context.Context) {
 	for _, c := range convs {
 		b.upsertConvLocked(c)
 	}
+	b.addExtraConversationsLocked()
+	if b.phonePins == nil {
+		b.choosePinsLocked()
+	}
 	open := make([]string, 0, len(b.windows))
 	for id := range b.windows {
 		open = append(open, id)

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"hash/fnv"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/widget"
 )
@@ -9,9 +11,20 @@ import (
 // window holds at most 200 messages, so this covers a few widths.
 const measureCacheLimit = 1024
 
+// measureKey identifies a measurement by a hash of the text, so the cache
+// never holds copies of message bodies (up to 64 KiB each). A 64-bit FNV
+// collision with the same length and width would reuse another text's
+// height: vanishingly rare, and cosmetic only (a bubble one line off).
 type measureKey struct {
-	text  string
-	width float32
+	textHash uint64
+	textLen  int
+	width    float32
+}
+
+func keyOf(text string, width float32) measureKey {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(text))
+	return measureKey{textHash: h.Sum64(), textLen: len(text), width: width}
 }
 
 // bubbleMeasurer sizes bubble text with a real Label off-screen, so the row
@@ -30,7 +43,7 @@ func newBubbleMeasurer() *bubbleMeasurer {
 
 // size returns the label size of text in a bubble at most maxWidth wide.
 func (m *bubbleMeasurer) size(text string, maxWidth float32) fyne.Size {
-	key := measureKey{text: text, width: maxWidth}
+	key := keyOf(text, maxWidth)
 	if s, ok := m.cache[key]; ok {
 		return s
 	}

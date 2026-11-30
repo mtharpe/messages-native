@@ -38,7 +38,9 @@ type threadView struct {
 	proto    *messageRow // sizes the fixed parts for rowHeight
 
 	olderRequested, newerRequested bool
-	refreshing                     bool // suppresses paging while refresh redraws
+	refreshing                     bool         // suppresses paging while refresh redraws
+	fullRefreshes                  int          // full list rebuilds (tests, diagnostics)
+	activity                       activitySink // told when rows are bound (scrolling)
 }
 
 // confirmFunc asks the user to confirm a risky action (title, body, button).
@@ -55,6 +57,7 @@ func newThreadView(backend view.Backend, now func() time.Time, confirm confirmFu
 	t.proto.sender.set(measureSample, "", false)
 	t.proto.meta.set(measureSample, "", false)
 	t.proto.notice.SetText(measureSample)
+	t.proto.ensureActions() // rowHeight needs the buttons' height
 
 	t.list = widget.NewList(
 		func() int { return len(t.items) },
@@ -142,6 +145,11 @@ func (t *threadView) refresh(opened bool) {
 	oldItems, oldHeights := t.items, t.heights
 	oldOffset := t.list.GetScrollOffset()
 	t.items = buildItems(w.Messages, w.HasOlder, w.HasNewer, t.conv.IsGroup)
+	if !opened && sameRows(oldItems, t.items) {
+		t.refreshChangedRows(oldItems)
+		return
+	}
+	t.fullRefreshes++
 	if !sameEnds(oldItems, t.items, true) {
 		t.olderRequested = false
 	}
@@ -162,6 +170,42 @@ func (t *threadView) refresh(opened bool) {
 	t.list.Refresh()
 	t.refreshing = false
 	t.pageIfEndVisible()
+}
+
+// sameRows reports the same rows in the same order (same kinds and message
+// keys): only statuses or texts changed, nothing moved.
+func sameRows(a, b []threadItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].kind != b[i].kind || a[i].key() != b[i].key() {
+			return false
+		}
+	}
+	return true
+}
+
+// refreshChangedRows redraws only the rows that changed (a status update
+// such as Sending -> Delivered). A full List.Refresh would rebind every
+// visible row and drop the template pool, which costs widget churn and
+// memory (QA #16).
+func (t *threadView) refreshChangedRows(old []threadItem) {
+	width := t.width
+	if width <= 0 {
+		width = bubbleMaxWidth
+	}
+	for i, it := range t.items {
+		// Whole-struct comparison on purpose: it covers every field. Equal
+		// instants with another Location or monotonic reading compare
+		// unequal, which only costs a redundant RefreshItem, never a missed one.
+		if it == old[i] {
+			continue
+		}
+		t.heights[i] = rowHeight(it, width, t.measurer, t.proto)
+		t.list.SetItemHeight(i, t.heights[i])
+		t.list.RefreshItem(i)
+	}
 }
 
 // pageIfEndVisible requests a page when a loading row is inside the
@@ -239,6 +283,7 @@ func (t *threadView) recomputeHeights() {
 }
 
 func (t *threadView) updateRow(id widget.ListItemID, o fyne.CanvasObject) {
+	t.activity.note()
 	row, ok := holderRow[*messageRow](o)
 	if !ok || id >= len(t.items) {
 		return

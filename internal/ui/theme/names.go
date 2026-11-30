@@ -28,4 +28,10 @@ const (
 	SizeNameAvatar fyne.ThemeSizeName = "mn.avatar"
 	// SizeNameBubblePadding is the space between a bubble edge and its text.
 	SizeNameBubblePadding fyne.ThemeSizeName = "mn.bubblePadding"
+	// SizeNamePinnedAvatar is the diameter of a pinned-conversation avatar.
+	SizeNamePinnedAvatar fyne.ThemeSizeName = "mn.pinnedAvatar"
+	// SizeNameUnreadDot is the diameter of the unread badge on an avatar.
+	SizeNameUnreadDot fyne.ThemeSizeName = "mn.unreadDot"
+	// SizeNameUnreadDotRadius is half of SizeNameUnreadDot (a round badge).
+	SizeNameUnreadDotRadius fyne.ThemeSizeName = "mn.unreadDotRadius"
 )

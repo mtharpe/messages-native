@@ -293,3 +293,32 @@ func TestRealControllerCrashMidSendIsUnconfirmed(t *testing.T) {
 		return !stillThere && ok && (a.Status == domain.StatusSent || a.Status == domain.StatusDelivered)
 	})
 }
+
+// A pin made here is a local override sealed in the cache: it survives a
+// restart and stays local (docs/architecture.md §12).
+func TestRealControllerLocalPinSurvivesRestart(t *testing.T) {
+	env := realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir()}
+	first := launchReal(t, env)
+	first.queue.drain()
+	test.Tap(first.shell.pairing.connect)
+	first.waitFor("the session saved", first.secrets.saved)
+	first.waitFor("the list", func() bool { return first.shell.main != nil && len(first.shell.main.list.items) == 3 })
+	target := first.shell.main.list.items[1]
+	items := first.shell.main.pinMenuItems(target)
+	items[0].Action()
+	first.waitFor("pinned", func() bool { _, ok := first.shell.main.pinned.conversation(target.ID); return ok })
+	if !first.ctrl.IsLocalPin(target.ID) {
+		t.Fatal("a desktop pin must be local")
+	}
+	first.shell.close()
+	_ = first.ctrl.Close()
+
+	second := launchReal(t, env)
+	second.waitFor("the pin restored from the cache", func() bool {
+		if second.shell.main == nil {
+			return false
+		}
+		_, ok := second.shell.main.pinned.conversation(target.ID)
+		return ok
+	})
+}

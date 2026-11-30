@@ -82,6 +82,9 @@ func TestConvertConversation(t *testing.T) {
 		conv.Participants[1].Name != "First" || !conv.LastActivity.Equal(time.UnixMicro(5_000_000)) {
 		t.Fatalf("conversation: %+v", conv)
 	}
+	if pinned, _ := convertConversation(&gmproto.Conversation{ConversationID: "c2", Pinned: true}); !pinned.Pinned {
+		t.Fatal("the phone's pin was not mapped")
+	}
 	if _, ok := convertConversation(nil); ok {
 		t.Fatal("nil conversation accepted")
 	}

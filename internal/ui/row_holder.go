@@ -12,6 +12,32 @@ type rowHolder[R any] struct {
 	widget.BaseWidget
 	row     R
 	content fyne.CanvasObject
+	// onSecondary, when set, handles a right click (context menu).
+	onSecondary func(*fyne.PointEvent)
+	// onTap handles a left click. It is needed as soon as the holder is
+	// SecondaryTappable: the GL driver then delivers EVERY click to the
+	// holder, not to the list item underneath, so a holder without Tapped
+	// would swallow the click that selects the row.
+	onTap func()
+}
+
+var (
+	_ fyne.SecondaryTappable = (*rowHolder[int])(nil)
+	_ fyne.Tappable          = (*rowHolder[int])(nil)
+)
+
+// Tapped forwards a left click to onTap.
+func (h *rowHolder[R]) Tapped(*fyne.PointEvent) {
+	if h.onTap != nil {
+		h.onTap()
+	}
+}
+
+// TappedSecondary forwards a right click to onSecondary.
+func (h *rowHolder[R]) TappedSecondary(ev *fyne.PointEvent) {
+	if h.onSecondary != nil {
+		h.onSecondary(ev)
+	}
 }
 
 func newRowHolder[R any](row R, content fyne.CanvasObject) *rowHolder[R] {

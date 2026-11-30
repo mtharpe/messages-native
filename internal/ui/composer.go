@@ -18,12 +18,13 @@ const composerMaxRows = 5
 // enabled whenever the app is paired, online or not: offline messages go to
 // the outbox (ADR §11.5).
 type composer struct {
-	backend view.Backend
-	root    *fyne.Container
-	entry   *submitEntry
-	send    *widget.Button
-	convID  string
-	paired  bool
+	backend  view.Backend
+	root     *fyne.Container
+	entry    *submitEntry
+	send     *widget.Button
+	convID   string
+	paired   bool
+	activity activitySink // told on typing
 }
 
 func newComposer(backend view.Backend) *composer {
@@ -31,7 +32,10 @@ func newComposer(backend view.Backend) *composer {
 	c.entry = newSubmitEntry(c.submit)
 	c.entry.SetPlaceHolder(composerHint)
 	c.entry.SetMinRowsVisible(1)
-	c.entry.OnChanged = func(string) { c.sync() }
+	c.entry.OnChanged = func(string) {
+		c.activity.note()
+		c.sync()
+	}
 	c.send = widget.NewButtonWithIcon("", fynetheme.MailSendIcon(), c.submit)
 	c.send.Importance = widget.HighImportance
 	c.root = container.NewPadded(container.NewBorder(nil, nil, nil, c.send, c.entry))

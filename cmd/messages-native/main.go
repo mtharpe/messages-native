@@ -6,13 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime/debug"
 
 	"messages-native/internal/app"
-	"messages-native/internal/config"
 	"messages-native/internal/domain"
 	"messages-native/internal/gmclient"
 	"messages-native/internal/harden"
+	"messages-native/internal/memtrim"
 	"messages-native/internal/session"
 	"messages-native/internal/ui"
 )
@@ -40,7 +39,7 @@ func run() int {
 		}
 		defer func() { _ = lock.Release() }()
 	}
-	debug.SetMemoryLimit(config.MemoryLimitBytes)
+	memtrim.Apply() // memory limit and GC percent (ADR §11.7, #25)
 
 	deps, cleanup, err := buildDeps(*useFake)
 	if err != nil {

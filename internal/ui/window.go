@@ -16,7 +16,11 @@ import (
 // Option customises RunWith.
 type Option func(*runOptions)
 
-type runOptions struct{ extraMenus []*fyne.Menu }
+type runOptions struct {
+	extraMenus []*fyne.Menu
+	// afterShow runs once the shell is in the window (WithScenario uses it).
+	afterShow func(*shell)
+}
 
 // WithExtraMenus adds menus after the Account menu (the preview tool uses it).
 func WithExtraMenus(menus ...*fyne.Menu) Option {
@@ -35,7 +39,11 @@ func RunWith(backend view.Backend, opts ...Option) {
 	window.Resize(fyne.NewSize(config.WindowWidth, config.WindowHeight))
 	s := newShell(backend, fyneRunner, time.Now)
 	s.attach(window, o.extraMenus...)
+	s.startIdleFlush(window)
 	window.SetOnClosed(s.close)
+	if o.afterShow != nil {
+		o.afterShow(s)
+	}
 	window.ShowAndRun()
 }
 
@@ -54,7 +62,9 @@ type shell struct {
 	pairing   *pairingView // nil unless shown; the only holder of the QR
 	main      *mainView    // nil until first shown
 	account   *accountMenu
-	confirmer *confirmer // danger confirmations; parented on attach
+	convMenu  *conversationMenu
+	confirmer *confirmer   // danger confirmations; parented on attach
+	idle      *idleFlusher // nil until the window shows (tests leave it nil)
 
 	unsubscribe func()
 }
@@ -67,6 +77,7 @@ func newShell(backend view.Backend, run runner, now func() time.Time) *shell {
 	s.root = container.NewBorder(s.banners.object(), s.status.object(), nil, nil, s.center)
 	s.confirmer = &confirmer{}
 	s.account = newAccountMenu(s)
+	s.convMenu = newConversationMenu(s)
 	s.unsubscribe = backend.Subscribe(func(c view.Change) {
 		s.run(func() { s.handle(c) })
 	})
@@ -81,12 +92,13 @@ func (s *shell) object() fyne.CanvasObject { return s.root }
 func (s *shell) attach(w fyne.Window, extraMenus ...*fyne.Menu) {
 	s.confirmer.window = w
 	w.SetContent(s.root)
-	menus := append([]*fyne.Menu{s.account.menu}, extraMenus...)
+	menus := append([]*fyne.Menu{s.account.menu, s.convMenu.menu}, extraMenus...)
 	w.SetMainMenu(fyne.NewMainMenu(menus...))
 }
 
 // close runs when the window closes: stop listening and drop any QR.
 func (s *shell) close() {
+	s.idle.stop()
 	s.unsubscribe()
 	if s.pairing != nil {
 		s.pairing.Close()
@@ -95,6 +107,8 @@ func (s *shell) close() {
 
 // handle applies one change on the UI goroutine.
 func (s *shell) handle(c view.Change) {
+	defer s.convMenu.update()
+	s.idle.note()
 	switch c.Kind {
 	case view.StatusChanged:
 		s.refreshStatus()
@@ -133,6 +147,8 @@ func (s *shell) showMain(st view.Status) {
 	}
 	if s.main == nil {
 		s.main = newMainView(s.backend, s.now, s.confirmer.ask)
+		s.main.afterOpen = s.convMenu.update
+		s.main.setActivity(s.noteActivity)
 		s.main.updateConversations(s.backend.Conversations())
 		s.center.Objects = []fyne.CanvasObject{s.main.object()}
 		s.center.Refresh()

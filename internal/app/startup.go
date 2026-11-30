@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"runtime/debug"
 	"time"
 
 	"messages-native/internal/app/view"
@@ -49,6 +48,7 @@ func (c *Controller) Start() {
 		})
 	}
 	c.goWork(c.maintainLater)
+	c.goWork(c.idleReleaseLoop)
 }
 
 // loadSession applies the delete matrix (ADR §7, R-KC-3): only a corrupt blob
@@ -88,5 +88,5 @@ func (c *Controller) maintainLater() {
 	// Maintenance and the first sync leave freed heap behind; give it back
 	// to the OS now instead of waiting for the scavenger (memory budget,
 	// ADR §11.7, #16).
-	debug.FreeOSMemory()
+	c.deps.ReleaseMemory()
 }

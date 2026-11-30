@@ -23,8 +23,7 @@ func needsUser(m domain.Message) bool {
 	return m.FromMe && (m.Status == domain.StatusFailed || m.Status == domain.StatusUnconfirmed)
 }
 
-// key identifies a message across status changes: the phone ID once known,
-// otherwise our tmp ID.
+// key identifies a message across status changes (see messageKey).
 func (it threadItem) key() string {
 	if it.kind != itemMessage {
 		return ""
@@ -32,11 +31,14 @@ func (it threadItem) key() string {
 	return messageKey(it.msg)
 }
 
+// messageKey prefers our tmp ID: it exists from the first optimistic
+// message, while the phone's ID only arrives once sent, so a row keeps its
+// identity through Queued -> Sending -> Sent -> Delivered.
 func messageKey(m domain.Message) string {
-	if m.ID != "" {
-		return m.ID
+	if m.TmpID != "" {
+		return m.TmpID
 	}
-	return m.TmpID
+	return m.ID
 }
 
 // buildItems turns a window into rows, with loading rows at the ends. Text

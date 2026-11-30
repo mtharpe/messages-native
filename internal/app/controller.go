@@ -42,7 +42,10 @@ type Controller struct {
 	reconnect    *time.Timer
 	listeners    map[int]view.Listener
 	nextListen   int
-	pending      map[string]bool              // outbox tmp IDs, see outbox_count.go
+	pending      map[string]bool // outbox tmp IDs, see outbox_count.go
+	idleMu       sync.Mutex      // guards activeAt and released, see idle.go
+	activeAt     time.Time
+	released     bool
 	pins         map[string]cache.PinOverride // local pin overrides, see pins.go
 	closing      bool                         // set under mu by Close; goWork then refuses
 	loopDone     chan struct{}                // closed when the event loop has drained Events
@@ -60,14 +63,16 @@ var _ view.Backend = (*Controller)(nil)
 // New returns a Controller; call Start before handing it to the UI.
 func New(deps Deps) *Controller {
 	ctx, cancel := context.WithCancel(context.Background())
+	deps = deps.withDefaults()
 	return &Controller{
-		deps:         deps.withDefaults(),
+		deps:         deps,
 		window:       store.New(),
 		ctx:          ctx,
 		cancel:       cancel,
 		listeners:    map[int]view.Listener{},
 		pending:      map[string]bool{},
 		retries:      map[string]int{},
+		activeAt:     deps.Now(), // same clock as touch: no release during the first paint
 		grace:        config.UnknownOutcomeGrace,
 		unknownSince: map[string]time.Time{},
 	}
@@ -106,7 +111,9 @@ func (c *Controller) Subscribe(l view.Listener) (unsubscribe func()) {
 }
 
 // notify calls every listener outside the lock (listeners must not block).
+// Every change also counts as activity for the idle memory release.
 func (c *Controller) notify(changes ...view.Change) {
+	c.touch()
 	c.mu.Lock()
 	ls := make([]view.Listener, 0, len(c.listeners))
 	for _, l := range c.listeners {

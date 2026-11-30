@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -101,12 +102,29 @@ func (s *spyBackend) StartPairing(ctx context.Context) (<-chan domain.PairingUpd
 	return s.Backend.StartPairing(ctx)
 }
 
-// newThemedApp is a test app with the Messages Native theme.
+// sharedApp is the one Fyne test app of this package. A new app per test
+// made Fyne clear and re-parse its fonts every time, while renderers from
+// earlier tests kept the old fonts alive: about 15 MB per test, 1.2 GB peak
+// under -race for the package, enough for the OOM killer on a busy machine.
+var sharedApp fyne.App
+
+// UI tests must not use t.Parallel: they share this one Fyne app (its
+// Settings and fyne.CurrentApp), which would then race.
+func TestMain(m *testing.M) {
+	sharedApp = test.NewApp()
+	sharedApp.Settings().SetTheme(mntheme.New())
+	os.Exit(m.Run())
+}
+
+// newThemedApp returns the shared test app with the Messages Native theme
+// (restored if a test such as the screenshots switched the variant).
 func newThemedApp(t *testing.T) fyne.App {
 	t.Helper()
-	a := test.NewTempApp(t)
-	a.Settings().SetTheme(mntheme.New())
-	return a
+	if _, ok := sharedApp.Settings().Theme().(mntheme.Theme); !ok {
+		sharedApp.Settings().SetTheme(mntheme.New())
+	}
+	fyne.SetCurrentApp(sharedApp)
+	return sharedApp
 }
 
 type harness struct {
@@ -222,3 +240,6 @@ func renderedRowFor(w fyne.Window, it threadItem) *messageRow {
 	}
 	return nil
 }
+
+// cacheRenderer returns a widget's renderer (as the driver would).
+func cacheRenderer(w fyne.Widget) fyne.WidgetRenderer { return test.WidgetRenderer(w) }

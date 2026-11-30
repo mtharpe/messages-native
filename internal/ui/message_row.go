@@ -51,16 +51,26 @@ func newMessageRow(m *bubbleMeasurer, onRetry, onDrop func(domain.Message)) *mes
 	}
 	r.body.Wrapping = fyne.TextWrapWord
 	r.notice.Alignment = fyne.TextAlignCenter
-	retry := widget.NewButtonWithIcon(resendLabel, fynetheme.ViewRefreshIcon(), func() { r.onRetry(r.item.msg) })
-	drop := widget.NewButtonWithIcon(deleteLabel, fynetheme.DeleteIcon(), func() { r.onDrop(r.item.msg) })
-	retry.Importance, drop.Importance = widget.LowImportance, widget.LowImportance
-	r.actions = container.NewHBox(retry, drop)
+	r.actions = container.NewHBox() // buttons added on first need: ensureActions
 	r.root = container.New(&messageRowLayout{row: r, measurer: m},
 		r.sender.RichText, r.bubble, r.body, r.meta.RichText, r.actions, r.notice)
 	return r
 }
 
 // set fills the template for an item.
+// ensureActions creates the Resend and Delete buttons the first time this
+// row shows a message waiting for the user. Most rows never do, and each
+// icon button costs a renderer and a parsed SVG icon (memory budget).
+func (r *messageRow) ensureActions() {
+	if len(r.actions.Objects) > 0 {
+		return
+	}
+	retry := widget.NewButtonWithIcon(resendLabel, fynetheme.ViewRefreshIcon(), func() { r.onRetry(r.item.msg) })
+	drop := widget.NewButtonWithIcon(deleteLabel, fynetheme.DeleteIcon(), func() { r.onDrop(r.item.msg) })
+	retry.Importance, drop.Importance = widget.LowImportance, widget.LowImportance
+	r.actions.Objects = []fyne.CanvasObject{retry, drop}
+}
+
 func (r *messageRow) set(it threadItem, now time.Time) {
 	r.item = it
 	isMsg := it.kind == itemMessage
@@ -68,6 +78,9 @@ func (r *messageRow) set(it threadItem, now time.Time) {
 	r.bubble.Hidden, r.body.Hidden, r.meta.Hidden = !isMsg, !isMsg, !isMsg
 	r.sender.Hidden = !it.showSender
 	failed := isMsg && needsUser(it.msg)
+	if failed {
+		r.ensureActions()
+	}
 	r.actions.Hidden = !failed
 	switch it.kind {
 	case itemLoadOlder:

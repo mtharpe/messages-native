@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image/color"
 	"image/png"
 	"os"
@@ -121,5 +122,39 @@ func writePNG(t *testing.T, path string, w fyne.Window) {
 	defer func() { _ = f.Close() }()
 	if err := png.Encode(f, w.Canvas().Capture()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// pinnedExtras gives the preview enough conversations to pin six.
+const pinnedExtras = 6
+
+// TestPinnedScreenshots renders the #20 mock: 0, 1, 3, 4 and 6 pins.
+func TestPinnedScreenshots(t *testing.T) {
+	dir := os.Getenv(screenshotDirEnv)
+	if dir == "" {
+		t.Skip(screenshotDirEnv + " not set")
+	}
+	variants := map[string]fyne.ThemeVariant{"light": fynetheme.VariantLight, "dark": fynetheme.VariantDark}
+	for name, variant := range variants {
+		for _, pins := range []int{0, 1, 3, 4, 6} {
+			t.Run(name, func(t *testing.T) {
+				h := newHarness(t, preview.Options{Paired: true, ExtraConversations: pinnedExtras, Pins: pins})
+				fyne.CurrentApp().Settings().SetTheme(variantTheme{mntheme.New(), variant})
+				h.waitFor("the list and pins", func() bool {
+					return h.shell.main != nil && len(h.shell.main.pinned.pins) == pins &&
+						len(h.shell.main.list.items)+pins == 3+pinnedExtras
+				})
+				if pins > 0 {
+					h.shell.main.pinned.cells[0].Tapped(nil)
+				} else {
+					h.shell.main.list.list.Select(0)
+				}
+				tv := h.shell.main.thread
+				h.waitFor("thread", func() bool { return firstMessageIndex(tv.items) >= 0 })
+				h.queue.drain()
+				h.window.Content().Refresh()
+				writePNG(t, filepath.Join(dir, fmt.Sprintf("pins-%d-%s.png", pins, name)), h.window)
+			})
+		}
 	}
 }

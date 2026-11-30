@@ -25,16 +25,30 @@ func main() {
 	history := flag.Int("history", 0, "synthetic older messages per thread, to test paging")
 	pairingDelay := flag.Duration("pairing-delay", 4*time.Second, "how long the fake QR stays up")
 	incoming := flag.Duration("incoming", 0, "deliver a fake message at this interval (0: off)")
+	pins := flag.Int("pins", 0, "pin the first N conversations (0-6)")
+	extra := flag.Int("extra", 0, "add N fictional conversations to the list")
+	scThreads := flag.Int("scenario-threads", 0, "scenario: open N conversations by itself, no mouse (0: off)")
+	scScrolls := flag.Int("scenario-scrolls", 4, "scenario: scroll each thread to the top this many times")
+	scStep := flag.Duration("scenario-step", 300*time.Millisecond, "scenario: pause between actions")
+	scExit := flag.Bool("scenario-exit", false, "scenario: quit when done")
 	flag.Parse()
 
 	backend := preview.New(preview.Options{
-		Paired:         *paired,
-		HistoryPerConv: *history,
-		PairingDelay:   *pairingDelay,
-		IncomingEvery:  *incoming,
+		Paired:             *paired,
+		HistoryPerConv:     *history,
+		PairingDelay:       *pairingDelay,
+		IncomingEvery:      *incoming,
+		Pins:               *pins,
+		ExtraConversations: *extra,
 	})
 	defer func() { _ = backend.Close() }()
-	ui.RunWith(backend, ui.WithExtraMenus(previewMenu(backend)))
+	opts := []ui.Option{ui.WithExtraMenus(previewMenu(backend))}
+	if *scThreads > 0 {
+		opts = append(opts, ui.WithScenario(ui.Scenario{
+			Threads: *scThreads, ScrollsPerThread: *scScrolls, Step: *scStep, Exit: *scExit,
+		}))
+	}
+	ui.RunWith(backend, opts...)
 }
 
 func previewMenu(b *preview.Backend) *fyne.Menu {
@@ -60,6 +74,12 @@ func previewMenu(b *preview.Backend) *fyne.Menu {
 		fyne.NewMenuItem("Receive a message", func() { _ = b.Receive(previewConvID, "Hello from the preview") }),
 		fyne.NewMenuItem("Fail the next send", b.FailNextSend),
 		fyne.NewMenuItem("Next send unconfirmed", b.UnconfirmNextSend),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("Pinned: 0", func() { b.SetPinCount(0) }),
+		fyne.NewMenuItem("Pinned: 1", func() { b.SetPinCount(1) }),
+		fyne.NewMenuItem("Pinned: 3", func() { b.SetPinCount(3) }),
+		fyne.NewMenuItem("Pinned: 4", func() { b.SetPinCount(4) }),
+		fyne.NewMenuItem("Pinned: 6", func() { b.SetPinCount(6) }),
 		fyne.NewMenuItem("Fail the next unpair (offline logout)", b.FailNextUnpair),
 		fyne.NewMenuItem("Fatal auth error (signed out)", func() { go b.SignOutFatal() }),
 		fyne.NewMenuItem("Connection error", func() { go b.FailConnection() }),

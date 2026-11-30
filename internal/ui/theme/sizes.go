@@ -24,4 +24,8 @@ var sizes = map[fyne.ThemeSizeName]float32{
 	SizeNameBubbleRadius:  18,
 	SizeNameAvatar:        40,
 	SizeNameBubblePadding: 10,
+	SizeNamePinnedAvatar:  60,
+	SizeNameUnreadDot:     14,
+
+	SizeNameUnreadDotRadius: 7,
 }

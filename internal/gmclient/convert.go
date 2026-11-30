@@ -39,6 +39,7 @@ func convertConversation(conv *gmproto.Conversation) (domain.Conversation, bool)
 		LastActivity: microsToTime(conv.GetLastMessageTimestamp()),
 		Preview:      conv.GetLatestMessage().GetDisplayContent(),
 		Unread:       conv.GetUnread(),
+		Pinned:       conv.GetPinned(), // the phone's pin; libgm cannot change it
 	}
 	for _, p := range conv.GetParticipants() {
 		if participant, ok := convertParticipant(p); ok {

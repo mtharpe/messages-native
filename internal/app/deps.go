@@ -5,6 +5,7 @@ import (
 
 	"messages-native/internal/cache"
 	"messages-native/internal/domain"
+	"messages-native/internal/memtrim"
 	"messages-native/internal/session"
 )
 
@@ -23,6 +24,9 @@ type Deps struct {
 	OpenCache func(dir string, key []byte) (cache.Store, error)
 	// Now is the clock (message and outbox timestamps). Default: time.Now.
 	Now func() time.Time
+	// ReleaseMemory hands freed memory back to the OS when the app is idle.
+	// Default: memtrim.Release.
+	ReleaseMemory func()
 }
 
 func (d Deps) withDefaults() Deps {
@@ -31,6 +35,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.ReleaseMemory == nil {
+		d.ReleaseMemory = memtrim.Release
 	}
 	return d
 }

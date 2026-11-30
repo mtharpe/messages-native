@@ -14,6 +14,7 @@ import (
 // conversationRow is one entry of the list: avatar, name, one-line snippet
 // and relative time. Unread rows are bold.
 type conversationRow struct {
+	conv    domain.Conversation
 	root    *fyne.Container
 	avatar  *avatar
 	name    *plainText
@@ -37,6 +38,7 @@ func newConversationRow() *conversationRow {
 
 // set fills the row. All text from the phone goes through cleanLine.
 func (r *conversationRow) set(c domain.Conversation, now time.Time) {
+	r.conv = c
 	name := cleanLine(c.Name)
 	r.avatar.set(c.ID, name)
 	r.name.set(name, fynetheme.ColorNameForeground, c.Unread)

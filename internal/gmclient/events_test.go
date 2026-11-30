@@ -152,3 +152,14 @@ func TestEventsFromOldInstanceAreDropped(t *testing.T) {
 }
 
 func isMessageReceived(ev domain.Event) bool { _, ok := ev.(domain.MessageReceived); return ok }
+
+// #20: a pin made on the phone arrives with the conversation (list or event).
+func TestPhonePinArrivesOnConversationEvent(t *testing.T) {
+	ph := newPhone()
+	c := readyClient(t, ph)
+	ph.push(&gmproto.Conversation{ConversationID: "conv-1", Name: "Alex Example", Pinned: true, LastMessageTimestamp: fakeBaseMicro})
+	got := awaitEvent(t, c, func(ev domain.Event) bool { _, ok := ev.(domain.ConversationUpdated); return ok }).(domain.ConversationUpdated)
+	if !got.Conversation.Pinned {
+		t.Fatal("ConversationUpdated lost the phone's pin")
+	}
+}

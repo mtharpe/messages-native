@@ -19,6 +19,14 @@ type Backend interface {
 	Conversations() []domain.Conversation
 	// Thread is the in-RAM window of a conversation (empty if not opened).
 	Thread(convID string) ThreadWindow
+	// Pinned is the pinned header (docs/architecture.md §12): phone pins
+	// (minus local unpins) in list order, then local pins by pin time, at
+	// most config.MaxPinned. Conversations still lists them all; the view
+	// leaves these out of the list below the header.
+	Pinned() []domain.Conversation
+	// IsLocalPin reports a conversation pinned on this computer only (the
+	// phone's pin cannot be changed from here).
+	IsLocalPin(convID string) bool
 	// PendingOutbox counts the outbox items not yet sent (Queued or Failed):
 	// Logout and ClearCache would lose them, and the UI says so first.
 	PendingOutbox() int
@@ -52,6 +60,10 @@ type Backend interface {
 	// optimistic message appears in the window at once with status Sending
 	// or Queued.
 	Send(convID, text string)
+	// SetPinned pins or unpins on this computer only (a local override kept
+	// sealed in the cache); asking for the phone's own state drops the
+	// override. A list change follows as ConversationsChanged.
+	SetPinned(convID string, pinned bool)
 	// Resend retries a Failed message, identified by its tmp ID.
 	Resend(convID, tmpID string)
 	// DeleteFailed drops a Failed message from the outbox and the window.

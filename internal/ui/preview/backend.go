@@ -33,6 +33,11 @@ type Options struct {
 	IncomingEvery time.Duration
 	// Now is the clock. Default: time.Now.
 	Now func() time.Time
+	// ExtraConversations adds that many fictional conversations (no
+	// messages) to the list, so the pinned header can show up to six.
+	ExtraConversations int
+	// Pins pins the first Pins conversations (in list order at first sync).
+	Pins int
 }
 
 // Backend implements view.Backend over a fake.Messenger.
@@ -47,6 +52,13 @@ type Backend struct {
 	windows   map[string]*window
 	listeners map[int]view.Listener
 	nextLID   int
+
+	pinCount    int
+	phonePins   map[string]bool // stand-in for the phone's pin flag
+	localPins   map[string]bool // overrides: true pin, false unpin
+	localPinSeq map[string]int  // order of local pins
+	nextPinSeq  int
+	extrasAdded bool
 
 	failNextUnpair    bool
 	unconfirmNextSend bool
@@ -70,11 +82,14 @@ func New(opts Options) *Backend {
 			PairingDelay:  opts.PairingDelay,
 			IncomingEvery: opts.IncomingEvery,
 		}),
-		status:    view.Status{State: domain.StateUnpaired, Paired: opts.Paired},
-		history:   map[string][]domain.Message{},
-		windows:   map[string]*window{},
-		listeners: map[int]view.Listener{},
-		done:      make(chan struct{}),
+		status:      view.Status{State: domain.StateUnpaired, Paired: opts.Paired},
+		pinCount:    opts.Pins,
+		localPins:   map[string]bool{},
+		localPinSeq: map[string]int{},
+		history:     map[string][]domain.Message{},
+		windows:     map[string]*window{},
+		listeners:   map[int]view.Listener{},
+		done:        make(chan struct{}),
 	}
 	b.wg.Add(1)
 	go b.drainEvents()
