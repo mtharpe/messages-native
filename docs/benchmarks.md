@@ -1,7 +1,10 @@
 # Memory and cold-start benchmarks (ticket #16)
 
-Owner: QA. Targets (ADR-001 section 0): at most 150 MB PSS under load, at most
-120 MB PSS after 10 minutes idle, first paint within 1 s from the cache.
+Owner: QA. Targets (ADR-001 section 0 and §11.7): at most 150 MB PSS under load,
+at most 140 MB PSS after 10 minutes idle, first paint within 1 s from the cache.
+The idle target was 120 MB until 2026-11-30, when the user kept colour emoji and
+stock Fyne (#25); 120 MB idle is now a stretch goal that needs a Fyne patch.
+Rows below dated before that keep the verdict against 120 MB they were written with.
 
 Run it: `make bench-memory` (3 runs, 10 min idle, about 40 min) or
 `make bench-memory-quick` (1 run, 30 s). Needs `xdotool`, ImageMagick and
@@ -173,7 +176,7 @@ Same build and scenario, `BENCH_IDLE_SECS=600`, hardware DRI in all 3 runs, medi
 |---|---|---|
 | PSS 5 s after window | 168 MB | n/a |
 | PSS after scenario | 144 MB | 150 MB: pass (6 MB margin) |
-| PSS after 10 min idle | 137 MB | 120 MB: fails by 17 MB |
+| PSS after 10 min idle | 137 MB | 140 MB: pass (3 MB margin); 120 MB stretch: 17 MB over |
 | Anonymous / file-backed (idle) | 59 / 75 MB | n/a |
 
 Reading: with the flush, idle memory is 9 MB below the 120 s row (which had no flush; part of that is the extra time). It keeps falling slowly after the first 2 minutes (146 MB at 120 s, 137 MB at 10 min, anonymous 69 to 59 MB). The 75 MB file-backed part (GL driver, libraries) does not move. Raw log: `bench-results/gpu-25-idle600.log`.

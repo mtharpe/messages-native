@@ -10,7 +10,11 @@ encrypted offline cache · Owner: Architect
   thread on the right, chat bubbles, a composer at the bottom.
 - **Why it exists:** it is native, not Electron. The main advantage is **much lower
   memory use** than a browser tab or an Electron wrapper. Memory is a
-  first-class requirement (budget in §11.7).
+  first-class requirement (budget in §11.7: ≤ 150 MB PSS under load, ≤ 140 MB
+  after 10 minutes idle).
+- **Memory trade-off (user, 2026-11-30, #25):** colour emoji stay and Fyne stays
+  stock. That fixes the idle target at 140 MB; the old 120 MB is kept only as a
+  stretch goal that needs a Fyne patch (§11.7).
 - **Hard constraint:** it **caches messages** for speed (instant start, no wait
   for the phone) and for **offline use** (read and compose without the phone or
   the network). The cache is encrypted at rest (§11).
@@ -536,7 +540,16 @@ sizes, but no IDs, names, numbers or text.
 - **Targets (Linux, measured as PSS from `/proc/<pid>/smaps_rollup`):**
   - **≤ 150 MB** after loading 200 cached conversations, opening 10 threads and
     scrolling 1,000 messages;
-  - **≤ 120 MB** after 10 minutes idle.
+  - **≤ 140 MB** after 10 minutes idle (user decision 2026-11-30, #25; was
+    120 MB). Measured on real GPU, median of 3: 144 MB loaded and 137 MB idle,
+    both pass (`docs/benchmarks.md`).
+  - **Stretch, not a target: ≤ 120 MB idle.** Reaching it needs a patch to
+    stock Fyne: freeing the HarfBuzz shaping cache (~10 MB) and loading the
+    colour emoji font lazily (~18 MB at idle). It is recorded as a later option
+    only; it is not scheduled, and no build drops emoji (`no_emoji` stays
+    banned).
+  - About 75 MB of idle PSS is file-backed (GL driver and libraries) and outside
+    the app's control.
   - For reference, Messages for Web in a browser tab or Electron is typically
     400 MB or more.
 - **Cold start:** the cached list is painted **≤ 1 s** after launch, before any
@@ -767,8 +780,8 @@ never decodes bytes from the phone: no `NewImageFromReader`, `FromResource` or
   are on only if the #16 benchmark, run with every one of the 200 conversations
   having a photo, adds **≤ 5 MB PSS** over the same run without photos. Otherwise
   `config.AvatarsInList` stays `false` and the list keeps initials. This gate
-  holds even though the app is currently over the 150 MB target, so photos
-  cannot be blamed for the gap. The memory work stays in #16.
+  holds whatever the margin under the targets of §11.7. The memory work stays
+  in #16/#25.
 
 ### 13.6 Security and tests
 

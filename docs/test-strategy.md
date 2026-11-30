@@ -114,7 +114,7 @@ No keychain
 - Cache is memory-only, banner shown, nothing on disk (directory scan).
 
 Memory (#16, owned by QA)
-- Linux: PSS from `/proc/<pid>/smaps_rollup`. Scenario: 200 cached conversations, 10 threads opened, 1,000 messages scrolled. Pass if 150 MB or less; after 10 min idle, 120 MB or less. Regression above 10 % of baseline fails.
+- Linux: PSS from `/proc/<pid>/smaps_rollup`. Scenario: 200 cached conversations, 10 threads opened, 1,000 messages scrolled. Pass if 150 MB or less; after 10 min idle, 140 MB or less (was 120 MB until 2026-11-30, #25; 120 MB is now a stretch goal). Regression above 10 % of baseline fails.
 - macOS: `footprint` or `vmmap -summary` as the equivalent, same thresholds, reported separately.
 - Run 3 times and take the median. Record the baseline in `docs/benchmarks.md`. Compare against a Chrome tab on messages.google.com and record that too, since it is the selling point.
 
