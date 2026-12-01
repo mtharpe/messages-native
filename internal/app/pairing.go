@@ -49,6 +49,7 @@ func (c *Controller) onPaired() {
 	c.setPaired(true)
 	c.setBanner(view.BannerUnpairFailed, false)
 	c.setBanner(view.BannerLoggedOut, false)
+	c.setBanner(view.BannerForeignSession, false)
 	c.goWork(func() {
 		c.openCache() // the disk cache starts with the pairing (L5)
 		c.loadPending()
@@ -58,8 +59,13 @@ func (c *Controller) onPaired() {
 	})
 }
 
-// UseHere implements view.Backend.
+// UseHere implements view.Backend: the user takes the session on this
+// machine. It is the only way out of Paused (R-MM-3): the Messenger goes
+// TakingOver, then Ready or back to Paused{TakeOverFailed}, as events.
 func (c *Controller) UseHere() {
+	if !c.isPaired() {
+		return
+	}
 	c.goWork(func() {
 		ctx, cancel := c.requestCtx(config.RequestTimeout)
 		defer cancel()

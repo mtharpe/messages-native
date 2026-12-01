@@ -23,6 +23,102 @@ func TestAccountMenuDisabledWhileUnpaired(t *testing.T) {
 	}
 }
 
+func TestUnpairedPreservedCacheCanBeClearedOnlyAfterConfirmation(t *testing.T) {
+	h := newHarness(t, preview.Options{PairingDelay: longPairing})
+	h.queue.drain()
+	h.backend.SetPreservedCache(true)
+	h.waitFor("preserved cache notice", func() bool {
+		return !h.shell.account.clearCache.Disabled &&
+			containsText(visibleTexts(h.window), bannerPreservedCache)
+	})
+	if !h.shell.account.logout.Disabled || h.backend.PendingOutbox() != 0 {
+		t.Fatal("the unpaired preserved cache must not imply a current session or outbox")
+	}
+	h.shell.account.clearCache.Action()
+	if !strings.Contains(h.shell.confirmer.body, preservedOutboxText) ||
+		!strings.Contains(h.shell.confirmer.body, clearUnpairedBody) {
+		t.Fatalf("unpaired purge warning is incomplete: %q", h.shell.confirmer.body)
+	}
+	h.shell.confirmer.dialog.Dismiss()
+	h.queue.drain()
+	if !h.backend.Status().PreservedCache {
+		t.Fatal("cancelled purge removed the preserved cache")
+	}
+	h.shell.account.clearCache.Action()
+	h.shell.confirmer.dialog.Confirm()
+	h.waitFor("preserved cache cleared", func() bool {
+		return !h.backend.Status().PreservedCache && h.shell.account.clearCache.Disabled &&
+			!containsText(visibleTexts(h.window), bannerPreservedCache)
+	})
+}
+
+func TestDestructiveConfirmationsRecheckPreservedCache(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		choose func(*accountMenu)
+	}{
+		{"clear", func(a *accountMenu) { a.clearCache.Action() }},
+		{"logout", func(a *accountMenu) { a.logout.Action() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, preview.Options{Paired: true})
+			h.waitReady()
+			tc.choose(h.shell.account)
+			first := h.shell.confirmer.dialog
+			if strings.Contains(h.shell.confirmer.body, preservedOutboxText) {
+				t.Fatal("warning shown before any cache was preserved")
+			}
+			h.backend.SetPreservedCache(true)
+			h.queue.drain()
+			first.Confirm()
+			if h.shell.confirmer.dialog == nil || h.shell.confirmer.dialog == first ||
+				!strings.Contains(h.shell.confirmer.body, preservedOutboxText) {
+				t.Fatalf("preserved cache appeared but no new warning was shown: %q", h.shell.confirmer.body)
+			}
+			if !h.backend.Status().PreservedCache || !h.backend.Status().Paired {
+				t.Fatal("destructive action ran before renewed confirmation")
+			}
+		})
+	}
+}
+
+func TestLogoutWarnsWhenPreservedCacheExists(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	h.waitReady()
+	h.backend.SetPreservedCache(true)
+	h.queue.drain()
+	h.shell.account.logout.Action()
+	if !strings.Contains(h.shell.confirmer.body, preservedOutboxText) {
+		t.Fatalf("logout omits preserved-cache loss: %q", h.shell.confirmer.body)
+	}
+	h.shell.confirmer.dialog.Confirm()
+	h.waitFor("logout", func() bool { return !h.backend.Status().Paired })
+}
+
+func TestClearConfirmationRefreshesBodyAfterUnpairing(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	h.waitReady()
+	h.backend.SetPreservedCache(true)
+	h.queue.drain()
+	h.shell.account.clearCache.Action()
+	first := h.shell.confirmer.dialog
+	if !strings.Contains(h.shell.confirmer.body, clearBody) {
+		t.Fatalf("paired confirmation body = %q", h.shell.confirmer.body)
+	}
+	h.backend.SignOutFatal()
+	h.waitFor("unpaired preserved cache", func() bool {
+		return !h.backend.Status().Paired && h.backend.Status().PreservedCache
+	})
+	first.Confirm()
+	if h.shell.confirmer.dialog == nil || h.shell.confirmer.dialog == first ||
+		!strings.Contains(h.shell.confirmer.body, clearUnpairedBody) {
+		t.Fatalf("confirmation did not reflect unpaired state: %q", h.shell.confirmer.body)
+	}
+	if !h.backend.Status().PreservedCache {
+		t.Fatal("cache cleared under stale paired wording")
+	}
+}
+
 func TestLogoutAsksThenReturnsToPairing(t *testing.T) {
 	h := newHarness(t, preview.Options{Paired: true})
 	h.waitReady()

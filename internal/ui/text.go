@@ -30,6 +30,8 @@ const (
 		"'cache-key' of 'dev.messagesnative.app' in your keychain app (Passwords and Keys, or Keychain Access)."
 	bannerSessionDeleteFailed = "The saved session could not be removed from the keychain, so this computer may reconnect at the next launch. " +
 		"Choose Log out again, or remove the 'dev.messagesnative.app' entry in your keychain app (Passwords and Keys, or Keychain Access)."
+	bannerPreservedCache = "An older encrypted local cache is still on this computer but cannot be read. " +
+		"It may contain unsent messages. To remove it, choose Account > Clear local cache."
 
 	tryAgainStatus = "Try again"
 
@@ -42,17 +44,19 @@ const (
 	pinOpenItem           = "Pin conversation"
 	unpinOpenItem         = "Unpin conversation"
 
-	accountMenuTitle = "Account"
-	logoutItem       = "Log out…"
-	clearCacheItem   = "Clear local cache…"
-	logoutTitle      = "Log out?"
-	logoutBody       = "This computer will be unpaired from your phone, and the messages saved on it will be deleted."
-	logoutConfirm    = "Log out"
-	clearTitle       = "Clear local cache?"
-	clearBody        = "The messages saved on this computer will be deleted. You stay paired, and they are downloaded again from your phone."
-	clearConfirm     = "Clear cache"
-	pendingOneText   = "1 queued message has not been sent yet. It will be lost and never sent."
-	pendingManyText  = " queued messages have not been sent yet. They will be lost and never sent."
+	accountMenuTitle    = "Account"
+	logoutItem          = "Log out…"
+	clearCacheItem      = "Clear local cache…"
+	logoutTitle         = "Log out?"
+	logoutBody          = "This computer will be unpaired from your phone, and the messages saved on it will be deleted."
+	logoutConfirm       = "Log out"
+	clearTitle          = "Clear local cache?"
+	clearBody           = "The messages saved on this computer will be deleted. You stay paired, and they are downloaded again from your phone."
+	clearUnpairedBody   = "The older encrypted local cache on this computer will be deleted. You will need to pair again to download messages from your phone."
+	clearConfirm        = "Clear cache"
+	pendingOneText      = "1 queued message has not been sent yet. It will be lost and never sent."
+	pendingManyText     = " queued messages have not been sent yet. They will be lost and never sent."
+	preservedOutboxText = "The older encrypted cache may contain unsent messages that cannot be counted. Clearing it may permanently lose them."
 
 	emptyListText    = "No conversations yet"
 	noSelectionText  = "Select a conversation"

@@ -32,7 +32,7 @@ func (c *Controller) Logout() {
 // session; the next sync rebuilds it (ADR §11.6).
 func (c *Controller) ClearCache() {
 	c.goWork(func() {
-		c.wipeCache(c.isPaired()) // unpaired: wipe, but create nothing (L5)
+		c.wipeCache(c.isPaired(), true) // explicit user purge
 		c.mu.Lock()
 		id := c.phoneID
 		c.mu.Unlock()
@@ -51,7 +51,7 @@ func (c *Controller) ClearCache() {
 // after a fatal error ("you were signed out"), CauseNone after a logout.
 func (c *Controller) wipeAll(cause domain.ConnCause) {
 	c.CancelGaiaPairing()
-	c.wipeCache(false) // unpaired from here: memory only
+	c.wipeCache(false, cause == domain.CauseNone) // preserve legacy cache on automatic auth failure
 	c.deleteSession()
 	c.mu.Lock()
 	c.status.Paired, c.status.State, c.status.Cause = false, domain.StateUnpaired, cause
@@ -64,7 +64,7 @@ func (c *Controller) wipeAll(cause domain.ConnCause) {
 // wipeCache shreds the key FIRST, then deletes the cache, then opens a fresh
 // one (a new key) so the app keeps caching. A failed shred is reported with a
 // banner and the wipe still runs (R-CA-7). The RAM window is emptied too.
-func (c *Controller) wipeCache(reopen bool) {
+func (c *Controller) wipeCache(reopen, purgePreserved bool) {
 	c.resetAvatars() // first: no photo work started before the wipe writes after it
 	if c.afterAvatarReset != nil {
 		c.afterAvatarReset() // test seam: a bind between the reset and the wipe
@@ -74,8 +74,21 @@ func (c *Controller) wipeCache(reopen bool) {
 	if s := c.cache(); s != nil {
 		_ = s.Wipe()
 	}
-	if dir, err := c.dir(); err == nil {
-		_ = wipeDir(dir) // also when the store was in memory mode
+	c.mu.Lock()
+	preserveFile := c.status.PreservedCache && !purgePreserved
+	wasPreserved := c.status.PreservedCache
+	c.mu.Unlock()
+	fileRemoved := false
+	if !preserveFile {
+		if dir, err := c.dir(); err == nil {
+			fileRemoved = wipeDir(dir) == nil // also when the store was in memory mode
+		}
+	}
+	if wasPreserved && fileRemoved {
+		c.mu.Lock()
+		c.status.PreservedCache = false
+		c.mu.Unlock()
+		c.notify(statusChanged)
 	}
 	c.window.Clear()
 	switch {

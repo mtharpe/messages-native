@@ -22,9 +22,15 @@ type keyringCacheKeyStore struct {
 }
 
 // NewKeyringCacheKeyStore returns the CacheKeyStore backed by the OS keychain,
-// under config.KeychainService / config.KeychainCacheKeyAccount.
-func NewKeyringCacheKeyStore() CacheKeyStore {
-	return newKeyringCacheKeyStore(goKeyring{})
+// under config.KeychainService. binding is machineid.Binding(): with it the
+// key lives in this machine's own account (R-MM-2), so a synced store never
+// hands one machine another's key; nil keeps config.KeychainCacheKeyAccount.
+func NewKeyringCacheKeyStore(binding []byte) CacheKeyStore {
+	s := newKeyringCacheKeyStore(goKeyring{})
+	if binding != nil {
+		s.account = boundAccount(config.KeychainCacheKeyAccount, binding)
+	}
+	return s
 }
 
 func newKeyringCacheKeyStore(b backend) *keyringCacheKeyStore {

@@ -46,6 +46,14 @@ func (b *Backend) SetBanners(banners ...view.Banner) {
 	b.notify(view.Change{Kind: view.StatusChanged})
 }
 
+// SetPreservedCache simulates an unreadable encrypted cache retained on disk.
+func (b *Backend) SetPreservedCache(preserved bool) {
+	b.mu.Lock()
+	b.status.PreservedCache = preserved
+	b.mu.Unlock()
+	b.notify(view.Change{Kind: view.StatusChanged})
+}
+
 // Receive makes the fake deliver an incoming message.
 func (b *Backend) Receive(convID, text string) error {
 	_, err := b.fake.Receive(convID, text)

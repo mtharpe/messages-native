@@ -14,7 +14,7 @@ import (
 // user re-pairs (R-KC-6); a network or server failure retries with backoff.
 func (c *Controller) connect() {
 	c.mu.Lock()
-	if c.connecting || c.ctx.Err() != nil {
+	if c.connecting || c.ctx.Err() != nil || c.pausedLocked() { // paused: only UseHere (R-MM-3)
 		c.mu.Unlock()
 		return
 	}
@@ -41,7 +41,7 @@ func (c *Controller) connect() {
 func (c *Controller) scheduleReconnect() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.reconnect != nil || !c.status.Paired || c.loggingOut || c.ctx.Err() != nil {
+	if c.reconnect != nil || !c.status.Paired || c.loggingOut || c.ctx.Err() != nil || c.pausedLocked() {
 		return
 	}
 	c.backoff = min(max(c.backoff*2, config.ReconnectMinDelay), config.ReconnectMaxDelay)
@@ -75,7 +75,7 @@ func (c *Controller) bindPhone() bool {
 	c.phoneID = id
 	c.mu.Unlock()
 	if err := c.cache().BindPhone(id); errors.Is(err, cache.ErrPhoneChanged) {
-		c.wipeCache(true)
+		c.wipeCache(true, false)
 		_ = c.cache().BindPhone(id)
 		c.notify(listChanged)
 	}
@@ -104,9 +104,9 @@ func (c *Controller) Reconnect() {
 		c.reconnect.Stop()
 		c.reconnect = nil
 	}
-	paired := c.status.Paired
+	retry := c.status.Paired && !c.pausedLocked() // paused: "Use here" is the way back
 	c.mu.Unlock()
-	if paired {
+	if retry {
 		c.goWork(c.connect)
 	}
 }

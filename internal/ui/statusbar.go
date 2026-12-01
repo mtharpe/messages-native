@@ -89,6 +89,9 @@ func (b *bannerStack) update(s view.Status) {
 	for _, banner := range s.Banners {
 		b.root.Add(newBanner(bannerText(banner)))
 	}
+	if s.PreservedCache {
+		b.root.Add(newBanner(bannerPreservedCache))
+	}
 	b.root.Refresh()
 }
 
@@ -108,6 +111,8 @@ func bannerText(b view.Banner) string {
 		return bannerSessionDeleteFailed
 	case view.BannerLoggedOut:
 		return view.GaiaLoggedOutText
+	case view.BannerForeignSession:
+		return view.ForeignSessionText
 	default:
 		return ""
 	}

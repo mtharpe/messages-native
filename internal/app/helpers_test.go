@@ -158,6 +158,7 @@ type spyMessenger struct {
 	gaiaSeen                  []map[string]string // a copy of the cookies of each StartGaiaPairing
 	closed                    atomic.Bool         // Close was called
 	closedBlob                []byte              // optional final SessionBlob after Close
+	sends                     atomic.Int32        // SendText calls
 }
 
 // StartGaiaPairing records the cookies it was given (fake values only), then
@@ -219,6 +220,7 @@ func (m *spyMessenger) thumbHistory() (calls [][]string, peak int) {
 }
 
 func (m *spyMessenger) SendText(ctx context.Context, convID, tmpID, text string) error {
+	m.sends.Add(1)
 	if p := m.sendHook.Load(); p != nil {
 		return *p
 	}

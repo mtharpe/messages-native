@@ -30,34 +30,36 @@ type Controller struct {
 	cancel context.CancelFunc
 	work   sync.WaitGroup
 
-	mu           sync.Mutex
-	status       view.Status
-	store        cache.Store
-	cacheDir     string
-	openConv     string
-	phoneID      string // the paired phone, also each outbox item's PairingHash
-	loggingOut   bool
-	connecting   bool
-	backoff      time.Duration
-	reconnect    *time.Timer
-	listeners    map[int]view.Listener
-	nextListen   int
-	pending      map[string]bool // outbox tmp IDs, see outbox_count.go
-	idleMu       sync.Mutex      // guards activeAt and released, see idle.go
-	activeAt     time.Time
-	released     bool
-	pins         map[string]cache.PinOverride // local pin overrides, see pins.go
-	closing      bool                         // set under mu by Close; goWork then refuses
-	loopDone     chan struct{}                // closed when the event loop has drained Events
-	saveMu       sync.Mutex                   // serialises session saves
-	draining     bool                         // an outbox drain is running
-	retries      map[string]int               // refused sends per tmp ID (this launch)
-	lane         []func()                     // outbox jobs in order, see lane.go
-	grace        time.Duration                // wait before resolving a timed-out send
-	unknownSince map[string]time.Time         // timed-out sends of this launch, see inGrace
-	laneRunning  bool
-	av           *avatarState // contact photos, see avatars.go (own lock: av.mu, then mu)
-	gaia         *gaiaState   // held cookies between pairing attempts, see gaia_pairing.go (own lock)
+	mu               sync.Mutex
+	status           view.Status
+	store            cache.Store
+	cacheDir         string
+	openConv         string
+	phoneID          string // the paired phone, also each outbox item's PairingHash
+	loggingOut       bool
+	connecting       bool
+	backoff          time.Duration
+	reconnect        *time.Timer
+	listeners        map[int]view.Listener
+	nextListen       int
+	pending          map[string]bool // outbox tmp IDs, see outbox_count.go
+	idleMu           sync.Mutex      // guards activeAt and released, see idle.go
+	activeAt         time.Time
+	released         bool
+	pins             map[string]cache.PinOverride // local pin overrides, see pins.go
+	closing          bool                         // set under mu by Close; goWork then refuses
+	loopDone         chan struct{}                // closed when the event loop has drained Events
+	saveMu           sync.Mutex                   // serialises session saves
+	sessionChangeSeq uint64                       // SessionChanged events seen by the loop
+	savedSessionSeq  uint64                       // latest change confirmed in keychain
+	draining         bool                         // an outbox drain is running
+	retries          map[string]int               // refused sends per tmp ID (this launch)
+	lane             []func()                     // outbox jobs in order, see lane.go
+	grace            time.Duration                // wait before resolving a timed-out send
+	unknownSince     map[string]time.Time         // timed-out sends of this launch, see inGrace
+	laneRunning      bool
+	av               *avatarState // contact photos, see avatars.go (own lock: av.mu, then mu)
+	gaia             *gaiaState   // held cookies between pairing attempts, see gaia_pairing.go (own lock)
 	// beforeAvatarPut is a test seam (nil in production): it runs between
 	// the generation check and the cache write of a phone answer.
 	beforeAvatarPut func()
@@ -67,6 +69,11 @@ type Controller struct {
 	// beforeGaiaEnd is a test seam (nil in production): it runs in a pairing
 	// worker after its last update went out, before the attempt is marked over.
 	beforeGaiaEnd func()
+	// afterConnStateLocked is a test seam for work queued during a state
+	// transition. It runs with mu held, after state and timer change together.
+	afterConnStateLocked func()
+	// beforeEvent lets tests hold an event before Close drains it.
+	beforeEvent func(domain.Event)
 }
 
 var _ view.Backend = (*Controller)(nil)
@@ -207,7 +214,10 @@ func (c *Controller) Close() error {
 	}
 	// After Close: it folded the live Google cookie jar into the session, and
 	// SessionBlob still answers (R-GA-6, clean shutdown). One save, the whole jar.
-	if c.isPaired() {
+	c.mu.Lock()
+	saveFinal := c.status.Paired && (c.status.State != domain.StateActiveElsewhere || c.sessionChangeSeq > c.savedSessionSeq)
+	c.mu.Unlock()
+	if saveFinal { // a queued SessionChanged may have been refused after closing
 		c.saveSession()
 	}
 	if s := c.cache(); s != nil {

@@ -179,7 +179,7 @@ type SecretStore interface {
     Delete() error
 }
 type CacheKeyStore interface {     // keychain entry "cache-key", separate from the session
-    Load() (CacheKey, error)         // ErrNotFound = key definitely gone (wipe trigger, §11.6)
+    Load() (CacheKey, error)         // ErrNotFound + existing file = preserve file, memory mode (§11.6)
     LoadOrCreate() (CacheKey, error) // CacheKey is a []byte type that prints [redacted]; creates 32 random bytes ONLY on ErrNotFound, after a successful keychain write
     Delete() error                 // crypto-shred
 }
@@ -202,7 +202,7 @@ type Store interface {
     Close() error
 }
 // package funcs: Open(dir, key), NewMemory(), DefaultDir(), Exists(dir), WipeDir(dir)
-// errors: ErrCorrupt (wipe), ErrCacheUnavailable (memory mode, file untouched), ErrPhoneChanged, ErrClosed
+// errors: ErrCorrupt (preserve file, memory mode), ErrCacheUnavailable (memory mode, file untouched), ErrPhoneChanged, ErrClosed
 ```
 
 Startup sequence (the Controller, #6):
@@ -504,19 +504,25 @@ sizes, but no IDs, names, numbers or text.
   ignored.
 - **"Clear local cache":** shreds the key and wipes the cache, and keeps the
   session. The next sync rebuilds the cache.
-- **Full wipe** (shred the key, wipe the cache, start empty, log only the error
-  class) happens ONLY when:
-  - the key-check fails;
-  - bbolt reports `ErrInvalid`, `ErrChecksum` or `ErrVersionMismatch`;
-  - or `CacheKeyStore` returns `ErrNotFound` while the file exists. That also
-    covers a crash right after the key was deleted.
+- **Ambiguous key-check or bbolt corruption:** a restored pre-M2 file under
+  a different bound key can look corrupt. Preserve the encrypted file and
+  queued outbox, use memory mode and require explicit purge or a verified
+  migration before replacing it. A missing key with no file can be recreated.
+- **Missing cache key with an existing file:** pre-M2 caches used an unbound
+  keychain account, so `ErrNotFound` does not prove the file is disposable.
+  Preserve the file and queued outbox through pairing and automatic auth
+  failures, run in memory mode, and create no new key. Only an explicit user
+  purge or a verified migration may remove or replace that file. Expose the
+  retained-file state even while unpaired; its old outbox count is unknown,
+  so confirmations for Logout and Clear local cache warn about possible
+  unsent messages without claiming a zero count.
 - **One bad record** (it fails AEAD but the key-check passes): delete that record
   only.
 - **A recovered panic inside a cache call:** this is NOT a full wipe on its own,
   because a bug in our code must never destroy the history. The app switches to
   memory mode for this launch (`ErrCacheUnavailable`) and sets a sealed "check
-  pending" flag. The next `Open` runs bbolt's consistency check (`tx.Check`) and
-  wipes only if that check reports errors.
+  pending" flag. The next `Open` runs bbolt's consistency check (`tx.Check`);
+  an error preserves the file in memory mode until explicit purge.
 - **Every other open error** (security F10) means memory mode for this launch,
   with the file untouched and a banner. That covers a lock timeout because a
   second instance is running (bbolt is opened with an explicit

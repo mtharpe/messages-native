@@ -11,6 +11,7 @@ type fakeBackend struct {
 	mu        sync.Mutex
 	values    map[string]string
 	getErr    error
+	getErrFor map[string]error // per account, checked after getErr
 	setErr    error
 	deleteErr error
 	ops       []string
@@ -27,6 +28,9 @@ func (f *fakeBackend) Get(service, account string) (string, error) {
 	f.ops = append(f.ops, "get "+account)
 	if f.getErr != nil {
 		return "", f.getErr
+	}
+	if err := f.getErrFor[account]; err != nil {
+		return "", err
 	}
 	v, ok := f.values[service+"/"+account]
 	if !ok {

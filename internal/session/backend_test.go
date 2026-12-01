@@ -14,7 +14,7 @@ import (
 
 func TestGoKeyringAdapterRoundTrip(t *testing.T) {
 	keyring.MockInit()
-	s := NewKeyringSecretStore()
+	s := NewKeyringSecretStore(nil)
 	if _, err := s.Load(); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
 	}
@@ -25,7 +25,7 @@ func TestGoKeyringAdapterRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(got, []byte("blob")) {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	k := NewKeyringCacheKeyStore()
+	k := NewKeyringCacheKeyStore(nil)
 	if _, err := k.LoadOrCreate(); err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +49,10 @@ func TestGoKeyringAdapterErrors(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			keyring.MockInitWithError(tc.cause)
-			if _, err := NewKeyringSecretStore().Load(); !errors.Is(err, tc.want) {
+			if _, err := NewKeyringSecretStore(nil).Load(); !errors.Is(err, tc.want) {
 				t.Fatalf("load: got %v, want %v", err, tc.want)
 			}
-			if _, err := NewKeyringCacheKeyStore().LoadOrCreate(); !errors.Is(err, tc.want) {
+			if _, err := NewKeyringCacheKeyStore(nil).LoadOrCreate(); !errors.Is(err, tc.want) {
 				t.Fatalf("cache key: got %v, want %v", err, tc.want)
 			}
 		})

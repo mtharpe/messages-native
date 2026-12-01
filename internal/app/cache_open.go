@@ -11,8 +11,10 @@ import (
 // openCache opens the encrypted cache, or falls back to memory for this
 // launch. The wipe rules (ADR §6 startup sequence, §11.6, security F7/F10):
 //   - key unavailable (locked keyring, D-Bus down): memory, file untouched;
-//   - key ErrNotFound while a file exists: the key is gone, wipe the file;
-//   - key ErrCorrupt, or Open ErrCorrupt: shred the key, wipe, start empty;
+//   - key ErrNotFound while a file exists: memory, preserve the file until
+//     the user explicitly clears it (pre-M2 keys used an unbound account);
+//   - key or Open ErrCorrupt with an existing file: memory, preserve the file
+//     because a different bound key makes a restored legacy file look corrupt;
 //   - Open ErrCacheUnavailable (second instance, disk full, I/O): memory.
 func (c *Controller) openCache() {
 	c.swapStore(cache.NewMemory()) // release bbolt's file lock before reopening
@@ -21,6 +23,15 @@ func (c *Controller) openCache() {
 		store = cache.NewMemory()
 	}
 	c.swapStore(store)
+	if ok {
+		c.mu.Lock()
+		wasPreserved := c.status.PreservedCache
+		c.status.PreservedCache = false
+		c.mu.Unlock()
+		if wasPreserved {
+			c.notify(statusChanged)
+		}
+	}
 	c.setBanner(view.BannerCacheMemoryOnly, !ok)
 }
 
@@ -49,13 +60,22 @@ func (c *Controller) tryOpenCache() (cache.Store, bool) {
 	case errors.Is(err, session.ErrNotFound):
 		if exists, err := cache.Exists(dir); err != nil {
 			return nil, false
-		} else if exists && cache.WipeDir(dir) != nil {
+		} else if exists {
+			// A pre-M2 cache may still be decryptable with its old unbound
+			// key. Never destroy it or its queued outbox on an automatic path.
+			c.markPreservedCache()
 			return nil, false
 		}
 		if key, err = c.deps.CacheKeys.LoadOrCreate(); err != nil {
 			return nil, false
 		}
 	case errors.Is(err, session.ErrCorrupt):
+		if exists, existsErr := cache.Exists(dir); existsErr != nil {
+			return nil, false
+		} else if exists {
+			c.markPreservedCache()
+			return nil, false
+		}
 		if key, err = c.shredAndRecreate(dir); err != nil {
 			return nil, false
 		}
@@ -66,7 +86,10 @@ func (c *Controller) tryOpenCache() (cache.Store, bool) {
 
 	s, err := c.deps.OpenCache(dir, key)
 	if errors.Is(err, cache.ErrCorrupt) {
-		s, err = c.reopenFresh(dir)
+		// A key mismatch and real file corruption are indistinguishable at
+		// this boundary. Preserve both until the user chooses to purge.
+		c.markPreservedCache()
+		return nil, false
 	}
 	if err != nil {
 		return nil, false
@@ -74,14 +97,14 @@ func (c *Controller) tryOpenCache() (cache.Store, bool) {
 	return s, true
 }
 
-// reopenFresh shreds and wipes a corrupt cache, then opens an empty one.
-func (c *Controller) reopenFresh(dir string) (cache.Store, error) {
-	key, err := c.shredAndRecreate(dir)
-	if err != nil {
-		return nil, err
+func (c *Controller) markPreservedCache() {
+	c.mu.Lock()
+	wasPreserved := c.status.PreservedCache
+	c.status.PreservedCache = true
+	c.mu.Unlock()
+	if !wasPreserved {
+		c.notify(statusChanged)
 	}
-	defer clear(key)
-	return c.deps.OpenCache(dir, key)
 }
 
 // shredAndRecreate deletes the key first, then the file, then makes a new key.

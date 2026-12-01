@@ -15,6 +15,7 @@ func (b *Backend) Logout() {
 	b.mu.Lock()
 	failUnpair := b.failNextUnpair
 	b.failNextUnpair = false
+	b.status.PreservedCache = false
 	b.mu.Unlock()
 	b.goRun(func(ctx context.Context) {
 		b.addBanner(view.BannerLoggedOut)
@@ -74,9 +75,10 @@ func (b *Backend) ClearCache() {
 	b.mu.Lock()
 	b.convs, b.history, b.windows = nil, map[string][]domain.Message{}, map[string]*window{}
 	b.avatars = map[string]*avatarState{} // photos go with the cache (ADR §13.4)
+	b.status.PreservedCache = false
 	ready := b.status.State == domain.StateReady
 	b.mu.Unlock()
-	b.notify(view.Change{Kind: view.ConversationsChanged})
+	b.notify(view.Change{Kind: view.StatusChanged}, view.Change{Kind: view.ConversationsChanged})
 	if ready {
 		b.goRun(b.syncAfterReady)
 	}

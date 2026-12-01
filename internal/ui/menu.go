@@ -9,7 +9,7 @@ import (
 )
 
 // accountMenu holds the "Log out…" and "Clear local cache…" items. Both ask
-// for confirmation, and both are disabled while unpaired.
+// for confirmation; an unreadable preserved cache can be cleared unpaired.
 type accountMenu struct {
 	shell      *shell
 	menu       *fyne.Menu
@@ -30,7 +30,7 @@ func newAccountMenu(s *shell) *accountMenu {
 // the retry (R-KC-5).
 func (m *accountMenu) update(st view.Status) {
 	logoutOff := !st.Paired && !st.HasBanner(view.BannerSessionDeleteFailed)
-	clearOff := !st.Paired
+	clearOff := !st.Paired && !st.PreservedCache
 	if m.logout.Disabled == logoutOff && m.clearCache.Disabled == clearOff {
 		return
 	}
@@ -39,25 +39,41 @@ func (m *accountMenu) update(st view.Status) {
 }
 
 func (m *accountMenu) askLogout() {
-	m.ask(logoutTitle, logoutBody, logoutConfirm, m.shell.backend.Logout)
+	m.ask(logoutTitle, logoutBody, logoutConfirm, m.shell.backend.Status(), m.shell.backend.Logout, m.askLogout,
+		func(st view.Status) bool { return st.Paired || st.HasBanner(view.BannerSessionDeleteFailed) })
 }
 
 func (m *accountMenu) askClearCache() {
-	m.ask(clearTitle, clearBody, clearConfirm, m.shell.backend.ClearCache)
+	status := m.shell.backend.Status()
+	body := clearBody
+	if !status.Paired {
+		body = clearUnpairedBody
+	}
+	m.ask(clearTitle, body, clearConfirm, status, m.shell.backend.ClearCache, m.askClearCache,
+		func(st view.Status) bool { return st.Paired || st.PreservedCache })
 }
 
 // ask shows a confirmation that also states how many unsent messages the
-// action would lose. If more were queued while the dialog was open, it asks
-// again with the new count instead of acting.
-func (m *accountMenu) ask(title, body, confirmLabel string, action func()) {
+// action would lose. A preserved cache may have an unknown count. Recheck
+// both before acting so a new loss is never hidden behind an older warning.
+func (m *accountMenu) ask(title, body, confirmLabel string, status view.Status,
+	action, retry func(), canAct func(view.Status) bool) {
 	pending := m.shell.backend.PendingOutbox()
 	text := body
 	if lost := pendingText(pending); lost != "" {
 		text += "\n\n" + lost
 	}
+	if status.PreservedCache {
+		text += "\n\n" + preservedOutboxText
+	}
 	m.shell.confirmer.ask(title, text, confirmLabel, func() {
-		if m.shell.backend.PendingOutbox() > pending {
-			m.ask(title, body, confirmLabel, action)
+		current := m.shell.backend.Status()
+		if !canAct(current) {
+			return
+		}
+		if current.PreservedCache != status.PreservedCache || current.Paired != status.Paired ||
+			m.shell.backend.PendingOutbox() > pending {
+			retry()
 			return
 		}
 		action()

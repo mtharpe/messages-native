@@ -69,7 +69,17 @@ func TestRestartPaintsCachedListBeforeNetwork(t *testing.T) {
 	if got := len(c.Conversations()); got != want || want == 0 {
 		t.Fatalf("first read shows %d conversations, want the %d cached", got, want)
 	}
-	eventually(t, "auto-connect", func() bool { return h.spy.connects.Load() == 1 })
+	if st := c.Status(); st.State != domain.StateActiveElsewhere || st.Cause != domain.CauseStartedPaused {
+		t.Fatalf("a restart must start paused, got %v/%v", st.State, st.Cause)
+	}
+	if h.spy.connects.Load() != 0 {
+		t.Fatal("a restart connected by itself (§15.3)")
+	}
+	c.UseHere()
+	eventually(t, "connected on Use here", func() bool {
+		connects, claims := h.spy.SessionClaims()
+		return connects == 1 && claims == 1
+	})
 }
 
 func TestSessionErrorsAtStartup(t *testing.T) {
@@ -126,9 +136,9 @@ func TestCacheKeyUnavailableIsMemoryModeAndKeepsFile(t *testing.T) {
 	}
 }
 
-func TestCacheKeyGoneWithFileWipes(t *testing.T) {
+func TestCacheKeyGoneWithFileIsPreserved(t *testing.T) {
 	h := newHarness(t)
-	seedCache(t, h)
+	before := seedCache(t, h)
 	h.keys.key = nil // the key is definitely gone (the session is kept: paired)
 	block := make(chan struct{})
 	h.newSpy = func(paired bool) *spyMessenger {
@@ -136,24 +146,184 @@ func TestCacheKeyGoneWithFileWipes(t *testing.T) {
 	}
 	c := h.start() // the sync is blocked: what we see comes from the cache
 	defer close(block)
-	if c.Status().HasBanner(view.BannerCacheMemoryOnly) {
-		t.Fatal("memory mode after a definite key loss; want a fresh cache")
+	if !c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("missing key must use memory mode while preserving the file")
 	}
 	if n := len(c.Conversations()); n != 0 {
-		t.Fatalf("%d conversations survived the wipe", n)
+		t.Fatalf("%d conversations appeared without the decryption key", n)
+	}
+	h.stop()
+	after, err := os.ReadFile(filepath.Join(h.dir, config.CacheFileName))
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("cache file changed despite missing key")
 	}
 }
 
-func TestCorruptCacheIsShreddedAndRebuilt(t *testing.T) {
+func TestLegacyEncryptedCacheSurvivesMissingBoundKeyAndPairing(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	must(t, c.cache().EnqueueOutbox(domain.OutboxItem{ID: "pending-legacy", TmpID: "pending-legacy", ConvID: "conv-1", Text: "unsent"}))
+	h.stop()
+	path := filepath.Join(h.dir, config.CacheFileName)
+	before, err := os.ReadFile(path)
+	must(t, err)
+	h.keys.mu.Lock()
+	h.keys.key = nil // the machine-bound account cannot see the legacy key
+	h.keys.mu.Unlock()
+	h.secrets.loadErr = session.ErrForeign // legacy session is not auto-loaded
+	c = h.start()
+	h.pair()
+	if !c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("paired without the bound key but no memory-mode notice")
+	}
+	if !c.Status().PreservedCache {
+		t.Fatal("the unreadable legacy file and unknown outbox were not exposed")
+	}
+	if pending := c.PendingOutbox(); pending != 0 {
+		t.Fatalf("readable outbox count = %d, want 0 (legacy count is unknown)", pending)
+	}
+	h.spy.SetStateWithCause(domain.StateUnpaired, domain.CauseAuth, domain.ErrSessionRevoked)
+	eventually(t, "automatic auth wipe finished", func() bool { return !c.Status().Paired })
+	if !c.Status().PreservedCache {
+		t.Fatal("auth revoke hid the retained legacy cache")
+	}
+	h.stop()
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("legacy encrypted cache changed during pairing, auth revoke, or Close")
+	}
+	h.keys.mu.Lock()
+	created := h.keys.key != nil
+	h.keys.mu.Unlock()
+	if created {
+		t.Fatal("created a new bound key while the legacy encrypted cache exists")
+	}
+}
+
+func TestExplicitClearCacheClearsPreservedCacheStatus(t *testing.T) {
 	h := newHarness(t)
 	seedCache(t, h)
+	h.keys.mu.Lock()
+	h.keys.key = nil
+	h.keys.mu.Unlock()
+	c := h.start()
+	if !c.Status().PreservedCache {
+		t.Fatal("missing key did not expose preserved cache")
+	}
+	c.ClearCache()
+	eventually(t, "explicit purge cleared the preservation flag", func() bool {
+		return !c.Status().PreservedCache
+	})
+}
+
+func TestUnpairedExplicitClearCachePurgesPreservedFile(t *testing.T) {
+	h := newHarness(t)
+	seedCache(t, h)
+	h.keys.mu.Lock()
+	h.keys.key = nil
+	h.keys.mu.Unlock()
+	c := h.start()
+	if !c.Status().PreservedCache {
+		t.Fatal("missing key did not expose preserved cache")
+	}
+	h.spy.SetStateWithCause(domain.StateUnpaired, domain.CauseAuth, domain.ErrSessionRevoked)
+	eventually(t, "automatic auth wipe finished", func() bool { return !c.Status().Paired })
+	if !c.Status().PreservedCache {
+		t.Fatal("auth revoke hid the preserved file before explicit purge")
+	}
+	c.ClearCache()
+	eventually(t, "unpaired explicit purge finished", func() bool {
+		_, err := os.Stat(filepath.Join(h.dir, config.CacheFileName))
+		return !c.Status().PreservedCache && errors.Is(err, os.ErrNotExist)
+	})
+	if _, err := os.Stat(filepath.Join(h.dir, config.CacheFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("explicit purge left the preserved file: %v", err)
+	}
+}
+
+func TestFailedUnpairedPurgeKeepsPreservedCacheNotice(t *testing.T) {
+	h := newHarness(t)
+	seedCache(t, h)
+	h.keys.mu.Lock()
+	h.keys.key = nil
+	h.keys.mu.Unlock()
+	c := h.start()
+	h.spy.SetStateWithCause(domain.StateUnpaired, domain.CauseAuth, domain.ErrSessionRevoked)
+	eventually(t, "automatic auth wipe finished", func() bool { return !c.Status().Paired })
+	if !c.Status().PreservedCache {
+		t.Fatal("auth revoke hid the preserved file")
+	}
+	oldWipeDir := wipeDir
+	wipeDir = func(string) error { return errors.New("cannot remove preserved file") }
+	t.Cleanup(func() { wipeDir = oldWipeDir })
+	done := make(chan struct{}, 1)
+	c.Subscribe(func(change view.Change) {
+		if change.Kind == view.ConversationsChanged {
+			select {
+			case done <- struct{}{}:
+			default:
+			}
+		}
+	})
+	c.ClearCache()
+	eventually(t, "failed clear completed", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if !c.Status().PreservedCache {
+		t.Fatal("failed purge hid the still-retained encrypted file")
+	}
+}
+
+func TestRestoredLegacyCacheSurvivesDifferentBoundKeyAndPairing(t *testing.T) {
+	h := newHarness(t)
+	before := seedCache(t, h)
+	path := filepath.Join(h.dir, config.CacheFileName)
+	h.keys.mu.Lock()
+	h.keys.key = bytes.Repeat([]byte{0x5a}, session.CacheKeySize) // a newly created bound key
+	boundKey := bytes.Clone(h.keys.key)
+	h.keys.mu.Unlock()
+	h.secrets.loadErr = session.ErrForeign
+	c := h.start()
+	h.pair()
+	if !c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("mismatched cache key did not use memory mode")
+	}
+	h.stop()
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("restored legacy cache changed under a different bound key")
+	}
+	h.keys.mu.Lock()
+	keyKept := bytes.Equal(boundKey, h.keys.key)
+	deletes := h.keys.deletes
+	h.keys.mu.Unlock()
+	if !keyKept || deletes != 0 {
+		t.Fatalf("bound key was changed: kept=%v deletes=%d", keyKept, deletes)
+	}
+}
+
+func TestAmbiguousCorruptCacheIsPreserved(t *testing.T) {
+	h := newHarness(t)
+	before := seedCache(t, h)
 	h.openErrs = []error{cache.ErrCorrupt}
 	c := h.start()
-	if c.Status().HasBanner(view.BannerCacheMemoryOnly) {
-		t.Fatal("memory mode after corruption; want a fresh cache")
+	if !c.Status().HasBanner(view.BannerCacheMemoryOnly) {
+		t.Fatal("ambiguous corruption must use memory mode")
 	}
-	if ops := h.log.list(); len(ops) == 0 || ops[len(ops)-1] != "cacheKey.Delete" {
-		t.Fatalf("ops %v, want the key shredded", ops)
+	h.stop()
+	after, err := os.ReadFile(filepath.Join(h.dir, config.CacheFileName))
+	must(t, err)
+	if !bytes.Equal(before, after) || h.keys.deletes != 0 {
+		t.Fatal("ambiguous corruption destroyed a possibly restored legacy cache")
 	}
 }
 

@@ -338,6 +338,7 @@ func TestMemoryModeKeepsPhotosInRAMOnly(t *testing.T) {
 	h.stop()
 	h.openErrs = []error{cache.ErrCacheUnavailable}
 	c := h.start()
+	c.UseHere() // a relaunch starts paused (§15.3)
 	h.waitReady()
 	c.markPainted()
 	addConversations(t, c, oneToOne(0))
@@ -568,7 +569,7 @@ func TestWipeBetweenCheckAndWriteLeavesTheNewCacheClean(t *testing.T) {
 	h, c := readyWithPhotos(t)
 	addConversations(t, c, oneToOne(0))
 	var once sync.Once
-	c.beforeAvatarPut = func() { once.Do(func() { c.wipeCache(true) }) } // what ClearCache runs
+	c.beforeAvatarPut = func() { once.Do(func() { c.wipeCache(true, true) }) } // what ClearCache runs
 	h.spy.answerThumbs(answerAll(phonePhoto(t)))
 	c.Avatar(avConvID(0))
 	eventually(t, "answer handled", func() bool { calls, _ := h.spy.thumbHistory(); return len(calls) == 1 && workerIdle(c) })
@@ -620,7 +621,7 @@ func TestBindDuringWipeLeavesNoPreWipePhotoInRAM(t *testing.T) {
 			return c.av.lru.has(avPID(0)) && !c.av.running
 		})
 	}
-	c.wipeCache(true) // what ClearCache runs
+	c.wipeCache(true, true) // what ClearCache runs
 	c.afterAvatarReset = nil
 	c.av.mu.Lock()
 	n := c.av.lru.len()

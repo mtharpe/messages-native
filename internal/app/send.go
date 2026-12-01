@@ -16,8 +16,8 @@ import (
 // otherwise it waits (Queued) for the drain on Ready. Composing needs a
 // pairing (R-CA-9).
 func (c *Controller) Send(convID, text string) {
-	if convID == "" || strings.TrimSpace(text) == "" || !c.isPaired() {
-		return
+	if convID == "" || strings.TrimSpace(text) == "" || !c.isPaired() || c.isPaused() {
+		return // paused: nothing new is queued, the composer is off (ADR §15.4)
 	}
 	now := c.deps.Now()
 	tmpID := domain.NewTmpID()

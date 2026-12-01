@@ -10,6 +10,11 @@ type Status struct {
 	// composing is allowed only while paired. The Controller's Start() sets
 	// it before the UI's first read.
 	Paired bool
+	// PreservedCache means an older encrypted cache file is retained but
+	// unreadable with this machine's current key. PendingOutbox does not
+	// include that file: it may contain unsent messages of unknown count.
+	// The UI must warn before an explicit purge, even when PendingOutbox is 0.
+	PreservedCache bool
 	// Cause classifies a degraded state; CauseNetwork means offline, and the
 	// bar reads "Offline, showing saved messages".
 	Cause   domain.ConnCause
@@ -55,6 +60,11 @@ const (
 	// not revoked by that: the banner says how to sign that browser session
 	// out (view.GaiaLoggedOutText, R-GA-8, F14). Cleared by the next pairing.
 	BannerLoggedOut
+	// BannerForeignSession: the keychain holds a session of another computer
+	// (a synced password database, a migrated keychain, a restored backup).
+	// It is not used and not deleted; the user pairs this computer
+	// (view.ForeignSessionText, R-MM-2, F16). Cleared by the next pairing.
+	BannerForeignSession
 
 	// BannerCount is the number of banners. Keep it LAST: add new banners
 	// above it, so the UI test that every banner has text covers them.

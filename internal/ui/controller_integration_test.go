@@ -132,6 +132,9 @@ func launchReal(t *testing.T, env realEnv) *realHarness {
 	})
 	rh.ctrl.Start()
 	t.Cleanup(func() { _ = rh.ctrl.Close() })
+	if st := rh.ctrl.Status(); st.Paired && st.State == domain.StateActiveElsewhere {
+		rh.ctrl.UseHere() // a relaunch starts paused (ADR §15.3); these tests act on this machine
+	}
 	q := newUIQueue()
 	s := newShell(rh.ctrl, q.run, func() time.Time { return fixedNow })
 	w := test.NewTempWindow(t, nil)

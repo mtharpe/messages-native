@@ -72,6 +72,10 @@ Supported targets: Linux amd64 (arm64 best effort), and macOS 13 or later on arm
   in memory can still end up in swap or hibernation images, and disks (SSDs in particular) can
   keep freed blocks of old cache files. Turn on full-disk encryption (LUKS, FileVault) to cover
   both.
+- If an older encrypted cache exists but its key is missing or does not match this
+  machine's keychain entry, the app preserves the file, including queued messages, and
+  uses memory only for new data. Re-pairing does not erase it. The old cache stays unavailable until
+  a safe migration is provided; **Clear local cache** or logging out explicitly removes it.
 - Known limitation: the keychain entries can be read by any program running as your user
   without a prompt. On macOS this is because they are written through `/usr/bin/security`; on
   Linux it is true of any unlocked keyring, and the Flatpak build can reach your whole Secret

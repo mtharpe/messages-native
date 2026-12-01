@@ -190,7 +190,7 @@ func (s *boltStore) clearPanicCount() {
 }
 
 // runPendingCheck runs bbolt's integrity check when panics were recorded.
-// ErrCorrupt (wipe) if the check reports errors, or after
+// ErrCorrupt (caller preserves the file) if the check reports errors, or after
 // panicLaunchesBeforeWipe launches in a row that panicked; otherwise the
 // cache opens normally and the count stays until a clean launch resets it.
 func runPendingCheck(db *bolt.DB, seal *sealer) (err error) {

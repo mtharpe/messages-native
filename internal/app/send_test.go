@@ -69,7 +69,11 @@ func TestSendWhenOfflineQueuesAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("outbox %+v %v", items, err)
 	}
 	h.stop()
-	c = h.start() // restored session: auto-connect, Ready, drain
+	c = h.start() // restored session: starts paused (§15.3); "Use here", Ready, drain
+	if c.PendingOutbox() != 1 {
+		t.Fatal("the queued item was lost at restart")
+	}
+	c.UseHere()
 	eventually(t, "sent after restart", func() bool { return c.PendingOutbox() == 0 && phoneHas(t, h, id, "later") == 1 })
 }
 

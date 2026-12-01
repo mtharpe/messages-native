@@ -11,3 +11,8 @@ const (
 	// KeychainCacheKeyAccount holds the 32-byte master key of the message cache.
 	KeychainCacheKeyAccount = "cache-key"
 )
+
+// MachineBindingLabel keys the HMAC that binds a saved session to this
+// machine (docs/security.md R-MM-2). Changing it makes every saved session
+// foreign: never change it without a migration.
+const MachineBindingLabel = "dev.messagesnative.app/machine/v1"

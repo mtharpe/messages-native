@@ -16,7 +16,7 @@ import (
 // panic, which the next Open double-checks) means memory mode for this
 // launch, file kept. ErrClosed from a store the caller did not close means
 // the file could not be reopened after a compaction: memory mode too.
-// Only Open returns ErrCorrupt (shred the key and wipe).
+// Only Open returns ErrCorrupt (the caller preserves the file in memory mode).
 type Store interface {
 	// UpsertConversations stores conversations by ID, replacing older copies.
 	UpsertConversations(convs []domain.Conversation) error

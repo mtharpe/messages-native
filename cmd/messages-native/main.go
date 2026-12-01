@@ -11,6 +11,7 @@ import (
 	"messages-native/internal/domain"
 	"messages-native/internal/gmclient"
 	"messages-native/internal/harden"
+	"messages-native/internal/machineid"
 	"messages-native/internal/memtrim"
 	"messages-native/internal/session"
 	"messages-native/internal/ui"
@@ -58,11 +59,12 @@ func buildDeps(useFake bool) (app.Deps, func(), error) {
 	if useFake {
 		return fakeDeps()
 	}
+	binding, _ := machineid.Binding() // none: unbound, as before (R-MM-2)
 	return app.Deps{
 		NewMessenger: func(s domain.SessionData) domain.Messenger {
 			return gmclient.New(gmclient.Options{Session: s})
 		},
-		Sessions:  session.NewKeyringSecretStore(),
-		CacheKeys: session.NewKeyringCacheKeyStore(),
+		Sessions:  session.NewKeyringSecretStore(binding),
+		CacheKeys: session.NewKeyringCacheKeyStore(binding),
 	}, func() {}, nil
 }

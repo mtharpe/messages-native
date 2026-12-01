@@ -14,12 +14,20 @@ import (
 func (c *Controller) saveSession() {
 	c.saveMu.Lock() // one save at a time; each reads the latest blob
 	defer c.saveMu.Unlock()
+	c.mu.Lock()
+	changeSeq := c.sessionChangeSeq
+	c.mu.Unlock()
 	blob, err := c.messenger.SessionBlob()
 	if err != nil {
 		return // unpaired again in the meantime: nothing to save
 	}
 	err = c.deps.Sessions.Save(blob)
 	clear(blob) // best effort, R-PR-2
+	if err == nil {
+		c.mu.Lock()
+		c.savedSessionSeq = max(c.savedSessionSeq, changeSeq)
+		c.mu.Unlock()
+	}
 	unavailable := errors.Is(err, session.ErrUnavailable)
 	c.setBanner(view.BannerSessionNotSaved, unavailable)
 	c.setBanner(view.BannerSessionSaveFailed, err != nil && !unavailable)

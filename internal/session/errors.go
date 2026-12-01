@@ -16,6 +16,11 @@ var (
 	ErrCorrupt = errors.New("keychain entry corrupt")
 	// ErrTooLarge: the encoded value exceeds what every keychain backend accepts.
 	ErrTooLarge = errors.New("keychain value too large")
+	// ErrForeign: a saved session belongs to another machine (a synced
+	// password database, a Migration Assistant copy, a restored backup) or
+	// predates the machine binding. It is never used and never deleted: a
+	// delete could sync back and unpair the other machine (R-MM-2, F16).
+	ErrForeign = errors.New("keychain session belongs to another machine")
 	// ErrEmptyBlob: Save was called with no data.
 	ErrEmptyBlob = errors.New("empty session blob")
 )

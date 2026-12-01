@@ -12,8 +12,10 @@ import (
 
 // Start loads the session and opens the cache synchronously, so Status().Paired
 // and the cached list are ready on the UI's first read (ADR §6, §7). It then
-// starts the event loop and, with a saved session, connects (R-CO-2: consent
-// was given at pairing). Nothing touches the network without a session.
+// starts the event loop. With a saved session it starts PAUSED and never
+// connects: connecting would take the session from the machine in use, and
+// only the user's "Use here" may do that (ADR §15.3, R-MM-3). Nothing touches
+// the network without a session either.
 func (c *Controller) Start() {
 	blob, paired := c.loadSession()
 	if paired {
@@ -31,7 +33,7 @@ func (c *Controller) Start() {
 	c.status.Paired = paired
 	c.status.State = domain.StateUnpaired
 	if paired {
-		c.status.State = domain.StateConnecting
+		c.status.State, c.status.Cause = domain.StateActiveElsewhere, domain.CauseStartedPaused
 	}
 	c.mu.Unlock()
 
@@ -41,11 +43,7 @@ func (c *Controller) Start() {
 		c.eventLoop()
 	}()
 	if paired {
-		c.goWork(func() {
-			if c.bindPhone() {
-				c.connect()
-			}
-		})
+		c.goWork(func() { c.bindPhone() }) // local: ties the cache and the outbox to the phone
 	}
 	c.goWork(c.maintainLater)
 	c.goWork(c.idleReleaseLoop)
@@ -61,6 +59,11 @@ func (c *Controller) loadSession() (domain.SessionData, bool) {
 	case errors.Is(err, session.ErrNotFound):
 	case errors.Is(err, session.ErrCorrupt):
 		c.deleteSession() // R-KC-6: re-pair
+	case errors.Is(err, session.ErrForeign):
+		// Another machine's session (a synced store, a migrated keychain,
+		// a backup): never used, never deleted, since a delete could sync
+		// back and unpair that machine. This one pairs on its own (R-MM-2).
+		c.setBanner(view.BannerForeignSession, true)
 	default: // unavailable: this run only, banner (R-KC-2)
 		c.setBanner(view.BannerSessionNotSaved, true)
 	}

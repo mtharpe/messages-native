@@ -51,8 +51,9 @@ type boltStore struct {
 }
 
 // Open opens (or creates) the cache in dir with the 32-byte master key.
-// ErrCorrupt means shred the key and wipe; ErrCacheUnavailable means memory
-// mode for this launch with the file left untouched (ADR §11.6, F10).
+// ErrCorrupt means the file or key cannot be trusted; the app preserves the
+// file in memory mode because a restored legacy cache can look corrupt.
+// ErrCacheUnavailable also leaves the file untouched (ADR §11.6, F10).
 // The caller runs Maintain in the background after the first paint.
 func Open(dir string, masterKey []byte) (Store, error) {
 	seal, err := newSealer(masterKey)

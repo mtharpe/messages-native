@@ -10,6 +10,9 @@ import (
 // work goes to goWork.
 func (c *Controller) eventLoop() {
 	for ev := range c.messenger.Events() {
+		if c.beforeEvent != nil {
+			c.beforeEvent(ev)
+		}
 		switch e := ev.(type) {
 		case domain.MessageReceived:
 			c.onMessage(e.Message)
@@ -22,6 +25,9 @@ func (c *Controller) eventLoop() {
 		case domain.ConnStateChanged:
 			c.onConnState(e)
 		case domain.SessionChanged:
+			c.mu.Lock()
+			c.sessionChangeSeq++
+			c.mu.Unlock()
 			c.goWork(c.saveSession)
 		}
 	}
@@ -96,8 +102,15 @@ func (c *Controller) onDeleted(convID, msgID string) {
 func (c *Controller) onConnState(e domain.ConnStateChanged) {
 	c.mu.Lock()
 	fatal := e.State == domain.StateUnpaired && c.status.Paired && !c.loggingOut
+	if e.State == domain.StateActiveElsewhere {
+		c.stopReconnectLocked() // displaced or take-over failed: nothing automatic (R-MM-3)
+	}
+	c.status.State, c.status.Cause = e.State, e.Cause
+	if c.afterConnStateLocked != nil {
+		c.afterConnStateLocked()
+	}
 	c.mu.Unlock()
-	c.setState(e.State, e.Cause)
+	c.notify(statusChanged)
 	switch {
 	case fatal:
 		c.goWork(func() { c.wipeAll(domain.CauseAuth) })
