@@ -121,7 +121,7 @@ func (c *Controller) RetryGaiaPairing(ctx context.Context) (<-chan view.GaiaUpda
 			return
 		}
 		for u := range in {
-			if gu, ok := c.gaiaStep(gen, left, u); ok {
+			if gu, ok := c.gaiaStep(attempt, gen, left, u); ok {
 				c.sendGaia(attempt, out, gu)
 			}
 		}
@@ -165,12 +165,24 @@ func (c *Controller) gaiaEnded(gen uint64) {
 }
 
 // gaiaStep turns a Messenger update into a view update and acts on it.
-func (c *Controller) gaiaStep(gen uint64, left int, u domain.PairingUpdate) (view.GaiaUpdate, bool) {
+func (c *Controller) gaiaStep(attempt context.Context, gen uint64, left int, u domain.PairingUpdate) (view.GaiaUpdate, bool) {
 	switch u.Step {
 	case domain.PairingEmoji:
 		return view.GaiaUpdate{Step: u.Step, Emoji: u.Emoji, Deadline: c.deps.Now().Add(config.GaiaConfirmTimeout)}, true
 	case domain.PairingSucceeded:
-		c.gaiaDrop(gen)
+		g := c.gaia
+		g.mu.Lock()
+		if gen != g.gen || attempt.Err() != nil || c.ctx.Err() != nil {
+			g.mu.Unlock()
+			return view.GaiaUpdate{}, false
+		}
+		g.cookies.Clear()
+		g.left = 0
+		g.running = false
+		// Success commits under gaia.mu: a cancellation or replacement that
+		// got the lock first makes this update stale. Notify only after unlock;
+		// a listener is allowed to call CancelGaiaPairing synchronously.
+		g.mu.Unlock()
 		c.onPaired()
 		return view.GaiaUpdate{Step: u.Step}, true
 	case domain.PairingFailed:
@@ -200,18 +212,6 @@ func (c *Controller) gaiaFailed(gen uint64, left int, err error) int {
 		g.left = 0
 	}
 	return g.left
-}
-
-// gaiaDrop drops the held cookies after a success, unless a new paste took over.
-func (c *Controller) gaiaDrop(gen uint64) {
-	g := c.gaia
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if gen == g.gen {
-		g.cookies.Clear()
-		g.left = 0
-		g.running = false
-	}
 }
 
 // gaiaErrClass keeps only a known error class (see gaiaErrClasses).

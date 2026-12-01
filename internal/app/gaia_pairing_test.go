@@ -267,6 +267,90 @@ func TestGaiaPairingNewPasteReplacesTheOldOne(t *testing.T) {
 	drain(t, second)
 }
 
+func TestGaiaLateSuccessAfterCancelDoesNotPair(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	c.gaia.mu.Lock()
+	oldGen := c.gaia.gen
+	c.gaia.mu.Unlock()
+	c.CancelGaiaPairing()
+	if update, ok := c.gaiaStep(context.Background(), oldGen, 0, domain.PairingUpdate{Step: domain.PairingSucceeded}); ok {
+		t.Fatalf("stale success was delivered: %+v", update)
+	}
+	if c.Status().Paired || h.spy.connects.Load() != 0 {
+		t.Fatal("late success paired or connected after Cancel")
+	}
+}
+
+func TestGaiaLateSuccessAfterContextCancelDoesNotPair(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.gaia.mu.Lock()
+	gen := c.gaia.gen
+	c.gaia.mu.Unlock()
+	cancel()
+	if update, ok := c.gaiaStep(ctx, gen, 0, domain.PairingUpdate{Step: domain.PairingSucceeded}); ok {
+		t.Fatalf("cancelled success was delivered: %+v", update)
+	}
+	if c.Status().Paired || h.spy.connects.Load() != 0 {
+		t.Fatal("late success paired or connected after context cancellation")
+	}
+}
+
+func TestGaiaLateSuccessAfterReplacementPasteDoesNotPair(t *testing.T) {
+	h := newHarness(t)
+	slowPairing(h)
+	c := h.start()
+	_, first, err := c.StartGaiaPairing(context.Background(), gaiaPaste())
+	must(t, err)
+	next(t, first)
+	c.gaia.mu.Lock()
+	oldGen := c.gaia.gen
+	c.gaia.mu.Unlock()
+	_, second, err := c.StartGaiaPairing(context.Background(), gaiaPaste())
+	must(t, err)
+	if update, ok := c.gaiaStep(context.Background(), oldGen, 0, domain.PairingUpdate{Step: domain.PairingSucceeded}); ok {
+		t.Fatalf("replaced attempt delivered stale success: %+v", update)
+	}
+	if c.Status().Paired || h.spy.connects.Load() != 0 {
+		t.Fatal("replaced attempt paired or connected")
+	}
+	c.CancelGaiaPairing()
+	drain(t, first)
+	drain(t, second)
+}
+
+func TestGaiaSuccessListenerCanCancelPairing(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	var blocked atomic.Bool
+	var once sync.Once
+	c.Subscribe(func(change view.Change) {
+		if change.Kind != view.StatusChanged || !c.Status().Paired {
+			return
+		}
+		once.Do(func() {
+			done := make(chan struct{})
+			go func() { c.CancelGaiaPairing(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				blocked.Store(true)
+			}
+		})
+	})
+	c.gaia.mu.Lock()
+	gen := c.gaia.gen
+	c.gaia.mu.Unlock()
+	if _, ok := c.gaiaStep(context.Background(), gen, 0, domain.PairingUpdate{Step: domain.PairingSucceeded}); !ok {
+		t.Fatal("current success was dropped")
+	}
+	if blocked.Load() {
+		t.Fatal("success notification held gaia.mu while a listener cancelled pairing")
+	}
+}
+
 func TestGaiaPairingErrorsAreClassesOnly(t *testing.T) {
 	cases := map[error]error{
 		fmt.Errorf("%w: https://messages.google.com/?c=CANARY-x", domain.ErrPhoneUnreachable): domain.ErrPhoneUnreachable,
