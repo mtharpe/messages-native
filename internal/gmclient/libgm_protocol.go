@@ -2,13 +2,11 @@ package gmclient
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"net/http"
+	"maps"
 
 	"github.com/rs/zerolog"
-	"go.mau.fi/util/exhttp"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
@@ -22,16 +20,6 @@ type libgmProtocol struct {
 }
 
 var _ protocol = libgmProtocol{}
-
-// httpSettings: libgm's sensible timeouts, system CA roots, TLS 1.2 or newer,
-// certificate checks on, and the user's proxy settings (R-TR-1).
-func httpSettings() exhttp.ClientSettings {
-	settings := exhttp.SensibleClientSettings
-	settings.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	settings.InsecureTLS = false
-	settings.HTTPProxy = http.ProxyFromEnvironment
-	return settings
-}
 
 // newLibgmProtocol builds a libgm client. libgm.NewClient opens no
 // connection; the network is first used by FetchConfig, StartLogin or Connect.
@@ -62,4 +50,27 @@ func (p libgmProtocol) MarshalSession() ([]byte, error) {
 		return nil, fmt.Errorf("%w: session encoding", domain.ErrProtocol)
 	}
 	return data, nil
+}
+
+func (p libgmProtocol) SetCookies(cookies map[string]string) { p.Client.AuthData.SetCookies(cookies) }
+
+func (p libgmProtocol) StartGaiaPairing(ctx, bgCtx context.Context) (string, gaiaPending, error) {
+	emoji, session, err := p.Client.StartGaiaPairing(ctx, bgCtx)
+	return emoji, session, err
+}
+
+func (p libgmProtocol) FinishGaiaPairing(ctx context.Context, pending gaiaPending) error {
+	session, ok := pending.(*libgm.PairingSession)
+	if !ok || session == nil {
+		return fmt.Errorf("%w: no gaia pairing in progress", domain.ErrInvalidArgument)
+	}
+	_, err := p.Client.FinishGaiaPairing(ctx, session)
+	return err
+}
+
+func (p libgmProtocol) CookieJar() map[string]string {
+	auth := p.Client.AuthData
+	auth.CookiesLock.RLock()
+	defer auth.CookiesLock.RUnlock()
+	return maps.Clone(auth.Cookies)
 }

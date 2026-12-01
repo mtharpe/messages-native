@@ -36,6 +36,10 @@ func Run(t *testing.T, newMessenger factory, opts ...Option) {
 		{"UseHereWhenReady", testUseHereWhenReady},
 		{"CancelledContext", testCancelledContext},
 		{"Unpair", testUnpair},
+		{"GaiaPairingToReady", testGaiaPairingToReady},
+		{"GaiaPairingNeedsCookies", testGaiaPairingNeedsCookies},
+		{"GaiaFailures", testGaiaFailures},
+		{"GaiaLoggedOut", testGaiaLoggedOut},
 		{"Close", testClose},
 	}
 	for _, tc := range cases {
@@ -149,4 +153,7 @@ func testClose(t *testing.T, newMessenger factory, _ config) {
 	expectErr(t, "Connect after Close", m.Connect(ctx), domain.ErrClosed)
 	_, err := m.StartPairing(ctx)
 	expectErr(t, "StartPairing after Close", err, domain.ErrClosed)
+	cookies := domain.NewGoogleCookies(map[string]string{"SID": "CANARY-SID-closed"})
+	_, err = m.StartGaiaPairing(ctx, cookies)
+	expectErr(t, "StartGaiaPairing after Close", err, domain.ErrClosed)
 }

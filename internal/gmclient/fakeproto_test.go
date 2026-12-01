@@ -25,6 +25,9 @@ const (
 	fakeOutgoing  = "participant-me"
 	fakeSIMID     = "sim-1"
 	fakeBaseMicro = int64(1_790_000_000_000_000) // a fixed instant, in µs
+	// canaryGaiaSession: a Google-account AuthData; Mobile is the account's web
+	// device, DestRegID the phone.
+	canaryGaiaSession = `{"tachyon_token":"CANARY-TOKEN-secret","mobile":{"sourceID":"account-web-1"},"dest_reg_id":"5f0c3b1e-7a2d-4c11-9e3f-0123456789ab"}`
 )
 
 // phone is the shared state of the fake world: what the "phone" holds.
@@ -50,6 +53,15 @@ type phone struct {
 	refreshes     atomic.Int32
 	lastSessionIn atomic.Value // []byte given to the factory
 	handlers      []func(any)
+
+	// Google-account pairing.
+	gaiaConfigErr error         // returned by FetchConfig
+	gaiaStartErr  error         // returned by StartGaiaPairing
+	gaiaFinishErr error         // returned by FinishGaiaPairing
+	gaiaEmoji     string        // what StartGaiaPairing returns; default "🧹"
+	gaiaBlock     chan struct{} // when set, FinishGaiaPairing waits for it or ctx
+	jar           map[string]string
+	cookiesIn     atomic.Int32 // SetCookies calls
 }
 
 func newPhone() *phone {
@@ -127,7 +139,71 @@ type fakeProtocol struct {
 
 func (p *fakeProtocol) net() { p.phone.networkCalls.Add(1) }
 
-func (p *fakeProtocol) FetchConfig(context.Context) error { p.net(); return nil }
+func (p *fakeProtocol) FetchConfig(context.Context) error { p.net(); return p.phone.gaiaConfigErr }
+
+func (p *fakeProtocol) SetCookies(cookies map[string]string) {
+	p.phone.cookiesIn.Add(1)
+	p.phone.mu.Lock()
+	p.phone.jar = cookies
+	p.phone.mu.Unlock()
+}
+
+func (p *fakeProtocol) StartGaiaPairing(context.Context, context.Context) (string, gaiaPending, error) {
+	p.net()
+	if p.phone.gaiaStartErr != nil {
+		return "", nil, p.phone.gaiaStartErr
+	}
+	emoji := p.phone.gaiaEmoji
+	if emoji == "" {
+		emoji = "🧹"
+	}
+	return emoji, "pending", nil
+}
+
+func (p *fakeProtocol) FinishGaiaPairing(ctx context.Context, pending gaiaPending) error {
+	p.net()
+	if pending != "pending" {
+		return errBoom
+	}
+	if block := p.phone.gaiaBlock; block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if p.phone.gaiaFinishErr != nil {
+		return p.phone.gaiaFinishErr
+	}
+	// libgm writes the pairing into AuthData; the fake session carries the jar.
+	p.phone.mu.Lock()
+	jar := p.phone.jar
+	p.phone.mu.Unlock()
+	session, _ := withJar([]byte(canaryGaiaSession), jar)
+	p.phone.sessionJSON.Store(string(session))
+	return nil
+}
+
+// CookieJar returns a copy of the phone's jar, as libgm's lock-held clone does.
+func (p *fakeProtocol) CookieJar() map[string]string {
+	p.phone.mu.Lock()
+	defer p.phone.mu.Unlock()
+	out := make(map[string]string, len(p.phone.jar))
+	for name, value := range p.phone.jar {
+		out[name] = value
+	}
+	return out
+}
+
+// rotateCookie changes one cookie, as a Google response does, with no event.
+func (ph *phone) rotateCookie(name, value string) {
+	ph.mu.Lock()
+	if ph.jar == nil {
+		ph.jar = map[string]string{}
+	}
+	ph.jar[name] = value
+	ph.mu.Unlock()
+}
 
 func (p *fakeProtocol) StartLogin(context.Context) (string, error) {
 	p.net()
@@ -269,6 +345,7 @@ var fastTiming = timing{
 	after:       time.After,
 	qrLifetime:  20 * time.Millisecond,
 	settleDelay: 10 * time.Millisecond,
+	cookieCheck: 5 * time.Millisecond,
 }
 
 func newTestClient(ph *phone, opts Options) *Client {

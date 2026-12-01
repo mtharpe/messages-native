@@ -120,7 +120,8 @@ func (c *Client) finishPairing(proto protocol, run *pairingRun, updates chan<- d
 		updates <- domain.PairingUpdate{Step: domain.PairingFailed, Err: context.Canceled}
 		return
 	}
-	c.session, c.pairedAt = data, c.timing.now()
+	c.setSession(data)
+	c.pairedAt = c.timing.now()
 	c.pairing, c.proto = nil, nil
 	c.generation++
 	c.state = domain.StateConnecting
@@ -133,7 +134,8 @@ func (c *Client) finishPairing(proto protocol, run *pairingRun, updates chan<- d
 // failPairing ends the attempt. A session that existed before is kept. An
 // abandoned run only reports to its own channel.
 func (c *Client) failPairing(run *pairingRun, updates chan<- domain.PairingUpdate, err error) {
-	if !errors.Is(err, context.Canceled) && !errors.Is(err, domain.ErrClosed) && !errors.Is(err, context.DeadlineExceeded) {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, domain.ErrClosed) &&
+		!errors.Is(err, context.DeadlineExceeded) && !isPortError(err) {
 		err = wrapErr(err)
 	}
 	c.mu.Lock()
@@ -159,4 +161,19 @@ func (c *Client) isClosed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.closed
+}
+
+// portErrors are already mapped (gaia_errors.go): failPairing keeps them.
+var portErrors = []error{
+	domain.ErrInvalidArgument, domain.ErrProtocol, domain.ErrWrongEmoji, domain.ErrCookiesRejected,
+	domain.ErrNoPhoneOnAccount, domain.ErrPhoneUnreachable, domain.ErrPairingCancelled, domain.ErrPairingTimeout,
+}
+
+func isPortError(err error) bool {
+	for _, target := range portErrors {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }

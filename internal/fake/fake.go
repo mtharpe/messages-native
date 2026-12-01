@@ -46,6 +46,12 @@ type Messenger struct {
 	failNextSend  error
 	closed        bool
 
+	// Google-account pairing (gaia.go).
+	gaiaAttempts int
+	gaiaOutcome  error
+	gaiaSession  bool
+	gaiaUnpairs  int
+
 	events   chan domain.Event
 	emitMu   sync.Mutex
 	done     chan struct{}

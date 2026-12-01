@@ -73,7 +73,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		return domain.ErrClosed
 	}
 	c.proto, c.connected, c.stopConn = proto, true, stopAttempt
+	c.workers.Add(1)
 	c.mu.Unlock()
+	go c.watchCookieJar(attemptCtx, proto, generation)
 	c.setState(domain.StateReady, nil)
 	return nil
 }
@@ -156,7 +158,7 @@ func (c *Client) Unpair(ctx context.Context) error {
 		c.proto = nil // the pairing protocol: the run disconnects it
 	}
 	live := c.dropConnection()
-	c.session = nil
+	c.setSession(nil)
 	wasUnpaired := session == nil && c.state == domain.StateUnpaired && run == nil
 	c.state = domain.StateUnpaired
 	c.mu.Unlock()
@@ -171,7 +173,11 @@ func (c *Client) Unpair(ctx context.Context) error {
 			live, remoteErr = c.newProto(session, func(any) {}, c.libgmLog)
 		}
 		if live != nil {
-			remoteErr = live.Unpair(ctx)
+			// Best effort and bounded (R-GA-8): the local session is dropped
+			// whatever the phone or Google answers.
+			unpairCtx, cancel := context.WithTimeout(ctx, remoteUnpairTimeout)
+			remoteErr = live.Unpair(unpairCtx)
+			cancel()
 		}
 	}
 	if live != nil {

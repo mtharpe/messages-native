@@ -24,6 +24,15 @@ const (
 	watchdogRetryWindow = 5 * time.Minute
 	// requestTimeout bounds the watchdog's own requests.
 	requestTimeout = 30 * time.Second
+	// gaiaUpdateBuffer holds the emoji and the result, so the run never
+	// blocks on a reader.
+	gaiaUpdateBuffer = 2
+	// maxEmojiRunes bounds the emoji libgm hands us (R-GA-9): the longest in
+	// its lists is a ZWJ sequence of a few code points.
+	maxEmojiRunes = 8
+	// remoteUnpairTimeout bounds the phone/Google unpair request at logout
+	// (R-GA-8: best effort, then the local wipe always happens).
+	remoteUnpairTimeout = 5 * time.Second
 	// mediaPlaceholder stands for media, which v1 does not show.
 	mediaPlaceholder = "[Attachment]"
 )

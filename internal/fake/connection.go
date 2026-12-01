@@ -58,7 +58,10 @@ func (m *Messenger) Unpair(ctx context.Context) error {
 		m.mu.Unlock()
 		return nil
 	}
-	m.paired = false
+	if m.gaiaSession {
+		m.gaiaUnpairs++
+	}
+	m.paired, m.gaiaSession = false, false
 	m.state = domain.StateUnpaired
 	m.mu.Unlock()
 	m.emit(domain.ConnStateChanged{State: domain.StateUnpaired})
@@ -82,10 +85,7 @@ func (m *Messenger) PairedPhoneID() (string, error) {
 func (m *Messenger) SessionBlob() (domain.SessionData, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
-		return nil, domain.ErrClosed
-	}
-	if !m.paired {
+	if !m.paired { // still answers after Close, like gmclient (R-GA-6)
 		return nil, domain.ErrNotPaired
 	}
 	return domain.SessionData(sessionBlobValue), nil

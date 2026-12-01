@@ -2,6 +2,7 @@ package gmclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 
+	"messages-native/internal/config"
 	"messages-native/internal/domain"
 )
 
@@ -35,9 +37,13 @@ type timing struct {
 	after       func(time.Duration) <-chan time.Time
 	qrLifetime  time.Duration
 	settleDelay time.Duration
+	cookieCheck time.Duration
 }
 
-var realTiming = timing{now: time.Now, after: time.After, qrLifetime: qrLifetime, settleDelay: pairSettleDelay}
+var realTiming = timing{
+	now: time.Now, after: time.After, qrLifetime: qrLifetime,
+	settleDelay: pairSettleDelay, cookieCheck: config.CookieCheckInterval,
+}
 
 // Client implements domain.Messenger over the Google Messages web protocol.
 // It is the only code that talks to libgm. It never touches the keychain:
@@ -51,6 +57,7 @@ type Client struct {
 	mu          sync.Mutex
 	state       domain.ConnState
 	session     []byte
+	jarSum      *[sha256.Size]byte // digest of session's cookie jar; nil = not computed yet
 	pairedAt    time.Time
 	proto       protocol           // the live connection or pairing attempt
 	generation  uint64             // events of an older protocol instance are dropped
@@ -115,13 +122,12 @@ func newClient(opts Options, factory protocolFactory, t timing) *Client {
 // Events returns the event channel; Close closes it.
 func (c *Client) Events() <-chan domain.Event { return c.events }
 
-// SessionBlob returns a copy of the current session for the keychain.
+// SessionBlob returns a copy of the current session for the keychain. It
+// still answers after Close, so the app can save the session Close brought up
+// to date (rotated Google cookies, R-GA-6).
 func (c *Client) SessionBlob() (domain.SessionData, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		return nil, domain.ErrClosed
-	}
 	if c.session == nil {
 		return nil, domain.ErrNotPaired
 	}
@@ -129,11 +135,20 @@ func (c *Client) SessionBlob() (domain.SessionData, error) {
 }
 
 // Close disconnects, stops background work and closes Events. Idempotent.
+// It first folds the live cookie jar into the session (R-GA-6, clean
+// shutdown); SessionBlob then returns it.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
+		live, generation := c.proto, c.generation
+		connected := c.connected
+		c.mu.Unlock()
+		if connected && live != nil {
+			c.saveRotatedJar(live, generation)
+		}
+		c.mu.Lock()
 		c.closed = true
-		live := c.dropConnection()
+		live = c.dropConnection()
 		if c.pairing != nil {
 			c.pairing.cancel()
 		}

@@ -148,10 +148,15 @@ func (c *Client) refreshSession(snapshot sessionSnapshot) {
 	c.mu.Lock()
 	keep := c.connected
 	if keep {
-		c.session = snapshot.data
+		c.setSession(snapshot.data)
 	}
+	live, generation := c.proto, c.generation
 	c.mu.Unlock()
 	if keep {
+		// A rotation the snapshot missed is folded in right away.
+		if live != nil {
+			c.saveRotatedJar(live, generation)
+		}
 		c.emit(domain.SessionChanged{})
 	}
 }
@@ -161,7 +166,7 @@ func (c *Client) refreshSession(snapshot sessionSnapshot) {
 func (c *Client) sessionLost() {
 	c.mu.Lock()
 	live := c.dropConnection()
-	c.session = nil
+	c.setSession(nil)
 	c.state = domain.StateUnpaired
 	c.mu.Unlock()
 	if live != nil {

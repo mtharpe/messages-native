@@ -16,6 +16,13 @@ type Messenger interface {
 	// then exactly one PairingSucceeded or PairingFailed, then closes.
 	// Cancelling ctx stops pairing.
 	StartPairing(ctx context.Context) (<-chan PairingUpdate, error)
+	// StartGaiaPairing pairs through the Google account (docs/architecture.md
+	// §14) with the cookies the user pasted. The implementation keeps its own
+	// copy; the caller clears its copy. The channel yields one PairingEmoji,
+	// then exactly one PairingSucceeded or PairingFailed, then closes. A retry
+	// is a new call (a new emoji). This is the first network use (R-CO-1).
+	// Cancelling ctx stops pairing.
+	StartGaiaPairing(ctx context.Context, cookies GoogleCookies) (<-chan PairingUpdate, error)
 	// Connect opens the connection with the current session (ErrNotPaired
 	// without one). State changes arrive as ConnStateChanged events.
 	Connect(ctx context.Context) error
@@ -39,7 +46,9 @@ type Messenger interface {
 	// Events returns the event channel. It is the same channel on every call.
 	Events() <-chan Event
 	// SessionBlob returns the serialized session for the keychain
-	// (ErrNotPaired without one). It is a secret: never log it.
+	// (ErrNotPaired without one). It is a secret: never log it. Unlike the
+	// other methods it still answers after Close, which brings the session up
+	// to date (rotated Google cookies, R-GA-6): save it once more after Close.
 	SessionBlob() (SessionData, error)
 	// PairedPhoneID returns a stable, non-secret ID of the paired phone
 	// (ErrNotPaired without a session). It survives token refreshes and

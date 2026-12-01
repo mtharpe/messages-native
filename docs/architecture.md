@@ -962,9 +962,11 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
 - **The blob** is `json.Marshal(AuthData)`, the cookie jar included. It goes in
   the same keychain item as today, as `base64(zlib(AuthData))` (§3.9), and
   nowhere else (R-GA-1). With no usable keychain (`ErrUnavailable`), the session
-  is memory-only. It is about 2 to 4 KB larger than a QR session:
-  protocol-engineer measures this, and the R-KC-7 macOS size round-trip is
-  re-run with a full Gaia `AuthData` and reports the margin. go-keyring on
+  is memory-only. Measured in G2 with a rotated 10-cookie jar (random
+  values): 2,096 B raw, 2,055 B stored (cap 2,900 B), and the darwin command
+  is about 2,830 of 4,096 B (31 % margin). So envelope encryption (R-KC-8)
+  stays off for now; the R-KC-7 macOS size round-trip on a real Mac with a
+  full Gaia `AuthData` is still owed and confirms the margin. go-keyring on
   darwin refuses a command over 4,096 bytes (`ErrSetDataTooBig`), and the blob
   is base64-encoded twice, so a large jar can cross that limit. If the
   round-trip shows little or no margin, the pre-approved §3.9 envelope
@@ -991,7 +993,7 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
   does not revoke the Google session.** The screen after logout says so, and
   says how to sign that session out in the Google account (F14).
 
-### 14.5 Network: only Google, never a proxy
+### 14.5 Network: only Google hosts
 
 - **Host allow-list (R-GA-5, MUST):** a guard in the transport given to libgm
   refuses every request, redirects included, that is not HTTPS to
@@ -1072,9 +1074,10 @@ States: **Consent → Paste → Connecting → Emoji → Paired | Failed (retry)
   emoji; timeout; cancel during the emoji; cookies rejected; retry gives a new
   emoji; `Unpair` on a Gaia session calls the Gaia unpair; `GaiaLoggedOut` ends
   in Unpaired with `CauseAuth` and a wipe.
-- gmclient: the host allow-list blocks other hosts and plain http;
-  `HTTPS_PROXY` is ignored; a jar change triggers `SessionChanged` within the
-  interval; the blob round-trips with its cookies.
+- gmclient: the host allow-list blocks other hosts and plain http; the guard
+  blocks a non-allowed host even with `HTTPS_PROXY` set; a jar change
+  triggers `SessionChanged` within the interval; the blob round-trips with
+  its cookies.
 - `gaiacookies`: the spike's table tests, plus `FuzzParse`.
 - UI: every pairing state; the paste field is empty after Connect; no value in
   any label; the emoji glyph coverage test.
@@ -1087,7 +1090,7 @@ States: **Consent → Paste → Connecting → Emoji → Paired | Failed (retry)
 | # | Owner | Task | Depends on |
 |---|---|---|---|
 | G1 | security-engineer | docs/security.md: the new asset, R-GA rules, T6/T10/F1, canary; then review G2 to G4 | none (start now) |
-| G2 | protocol-engineer | §14.2, §14.4, §14.5 in gmclient and the port: `StartGaiaPairing`, emoji updates, attempts and timeouts, `UnpairGaia`, jar digest and `SessionChanged`, host allow-list, no proxy, `PairedPhoneID` check, blob size; fake and messengertest Gaia flow; check-rules bans `GetEmojiSVG` | none (start now); review by G1 |
+| G2 | protocol-engineer | §14.2, §14.4, §14.5 in gmclient and the port: `StartGaiaPairing`, emoji updates, attempts and timeouts, `UnpairGaia`, jar digest and `SessionChanged`, host allow-list (guard before system proxy), `PairedPhoneID` check, blob size; fake and messengertest Gaia flow; check-rules bans `GetEmojiSVG` | none (start now); review by G1 |
 | G3a | go-core-engineer | §14.3 `internal/gaiacookies` from the spike, with tests and fuzz; the new `config` constants | none (start now) |
 | G3b | go-core-engineer | Controller and view: `StartGaiaPairing(paste)` (parse, zero, hand over, retry budget), consent version bumped so consent is asked again, logout message (§14.4) | G2 port signature, G3a |
 | G4 | fyne-ui-engineer | §14.6 screens and states, masked field (check the multi-line paste), clipboard clear, emoji glyph coverage test, bundling of missing glyphs if needed, remove the QR screen from the flow, README sentence | G3b view signature (can start against the fake once G2's port is merged) |

@@ -23,10 +23,28 @@ type protocol interface {
 	GetConversation(ctx context.Context, convID string) (*gmproto.Conversation, error)
 	FetchMessages(ctx context.Context, convID string, count int64, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error)
 	SendMessage(ctx context.Context, req *gmproto.SendMessageRequest) (*gmproto.SendMessageResponse, error)
+	// Unpair removes this device from the phone: the Google-account unpair
+	// for a Gaia session, the QR unpair otherwise (libgm picks).
 	Unpair(ctx context.Context) error
 	// MarshalSession serializes the session (local, no network).
 	MarshalSession() ([]byte, error)
+
+	// Google-account (Gaia) pairing, docs/architecture.md §14.
+	// SetCookies gives a new, unpaired instance the pasted cookies (local).
+	SetCookies(cookies map[string]string)
+	// StartGaiaPairing asks the phone to pair and returns the emoji to tap.
+	// bgCtx bounds the long poll the pairing needs.
+	StartGaiaPairing(ctx, bgCtx context.Context) (emoji string, pending gaiaPending, err error)
+	// FinishGaiaPairing waits for the tap on the phone.
+	FinishGaiaPairing(ctx context.Context, pending gaiaPending) error
+	// CookieJar returns a copy of the cookie jar libgm keeps up to date from
+	// Google's responses (local, consistent under libgm's lock). Empty for a
+	// QR session.
+	CookieJar() map[string]string
 }
+
+// gaiaPending is an opaque pairing in progress (libgm's *PairingSession).
+type gaiaPending any
 
 // pairedSignal is delivered to the event handler when the phone scans the QR.
 type pairedSignal struct{}
