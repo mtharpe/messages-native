@@ -6,24 +6,10 @@ import (
 	"messages-native/internal/config"
 )
 
-// User-facing strings. Plain text only; no Google product name or branding.
+// User-facing strings. Plain text only; no Google branding. Google is named
+// only where the user must act on it (pairing, gaia_text.go).
 const (
 	appName = "Messages Native"
-
-	consentTitle = "Connect your phone"
-	consentBody  = "Messages Native works with the Messages app on your Android phone. " +
-		"Your phone keeps sending and receiving your texts; this computer is a paired screen for it.\n\n" +
-		"When you connect, your messages travel through Google's servers to your phone. " +
-		"Their content is encrypted, but Google can see metadata: who you are messaging, and when.\n\n" +
-		"Nothing is sent to the network until you click Connect."
-	connectLabel   = "Connect"
-	cancelLabel    = "Cancel"
-	tryAgainLabel  = "Try again"
-	scanTitle      = "Scan this code with your phone"
-	scanSteps      = "On your phone, open Messages, tap your profile picture, then Device pairing, then QR code scanner."
-	startingText   = "Starting pairing…"
-	pairedText     = "Paired. Connecting…"
-	pairFailedText = "Pairing did not complete. The code may have expired."
 
 	statusConnecting      = "Connecting…"
 	statusConnected       = "Connected"
@@ -44,11 +30,8 @@ const (
 		"'cache-key' of 'dev.messagesnative.app' in your keychain app (Passwords and Keys, or Keychain Access)."
 	bannerSessionDeleteFailed = "The saved session could not be removed from the keychain, so this computer may reconnect at the next launch. " +
 		"Choose Log out again, or remove the 'dev.messagesnative.app' entry in your keychain app (Passwords and Keys, or Keychain Access)."
-	bannerUnpairFailed = "Logged out on this computer, but your phone could not be reached. " +
-		"On your phone, open Messages, then Device pairing, and remove this computer."
 
-	signedOutNotice = "You were signed out because the pairing was removed or expired. Connect again to pair."
-	tryAgainStatus  = "Try again"
+	tryAgainStatus = "Try again"
 
 	pinLocalText    = "Pin (on this computer only)"
 	unpinText       = "Unpin"

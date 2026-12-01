@@ -51,6 +51,10 @@ const (
 	// session may come back at the next launch: the user is told to log out
 	// again or remove "dev.messagesnative.app" in their keychain app (R-KC-5).
 	BannerSessionDeleteFailed
+	// BannerLoggedOut: the user logged out. The Google cookies they pasted are
+	// not revoked by that: the banner says how to sign that browser session
+	// out (view.GaiaLoggedOutText, R-GA-8, F14). Cleared by the next pairing.
+	BannerLoggedOut
 
 	// BannerCount is the number of banners. Keep it LAST: add new banners
 	// above it, so the UI test that every banner has text covers them.

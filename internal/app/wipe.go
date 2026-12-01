@@ -20,7 +20,8 @@ func (c *Controller) Logout() {
 		err := c.messenger.Unpair(ctx)
 		cancel()
 		c.setBanner(view.BannerUnpairFailed, err != nil)
-		c.wipeAll(domain.CauseNone) // an explicit logout is not a failure
+		c.wipeAll(domain.CauseNone)             // an explicit logout is not a failure
+		c.setBanner(view.BannerLoggedOut, true) // the pasted cookies are not revoked (R-GA-8)
 		c.mu.Lock()
 		c.loggingOut = false
 		c.mu.Unlock()
@@ -49,6 +50,7 @@ func (c *Controller) ClearCache() {
 // cause stays on the Unpaired state until the next Connect click: CauseAuth
 // after a fatal error ("you were signed out"), CauseNone after a logout.
 func (c *Controller) wipeAll(cause domain.ConnCause) {
+	c.CancelGaiaPairing()
 	c.wipeCache(false) // unpaired from here: memory only
 	c.deleteSession()
 	c.mu.Lock()

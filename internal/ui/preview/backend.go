@@ -27,7 +27,7 @@ type Options struct {
 	// HistoryPerConv adds that many synthetic older messages to each thread,
 	// to exercise paging and the virtualised list.
 	HistoryPerConv int
-	// PairingDelay is how long the fake QR stays up.
+	// PairingDelay is how long the fake emoji waits before pairing succeeds.
 	PairingDelay time.Duration
 	// IncomingEvery, when > 0, makes the fake deliver messages periodically.
 	IncomingEvery time.Duration
@@ -67,6 +67,8 @@ type Backend struct {
 
 	avatars     map[string]*avatarState // loaded or loading photos
 	avatarCalls map[string]int          // Avatar calls per conversation (tests)
+
+	gaia gaiaHeld // pasted cookies between attempts, see gaia.go
 
 	failNextUnpair    bool
 	unconfirmNextSend bool

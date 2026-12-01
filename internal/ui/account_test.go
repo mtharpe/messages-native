@@ -93,7 +93,7 @@ func TestOfflineLogoutTellsUserToRemoveDevice(t *testing.T) {
 		t.Fatal("the user is not told to remove the device on the phone (R-KC-5)")
 	}
 
-	test.Tap(h.shell.pairing.connect)
+	pairByPaste(t, h.shell.pairing)
 	h.waitReady()
 	if h.backend.Status().HasBanner(view.BannerUnpairFailed) {
 		t.Fatal("banner kept after pairing again")
@@ -106,13 +106,13 @@ func TestFatalAuthShowsRepairNotice(t *testing.T) {
 	h.backend.SignOutFatal()
 	h.waitFor("the re-pair screen", func() bool { return h.shell.pairing != nil })
 	pv := h.shell.pairing
-	if pv.notice.Hidden || pv.notice.Text != signedOutNotice {
+	if pv.notice.Hidden || pv.notice.Text != view.GaiaSessionEndedText {
 		t.Fatalf("no signed-out notice: %q", pv.notice.Text)
 	}
 	if h.backend.pairingCalls.Load() != 0 {
 		t.Fatal("pairing restarted by itself after a fatal error")
 	}
-	test.Tap(pv.connect)
+	pairByPaste(t, pv)
 	h.waitFor("the notice gone once pairing starts", func() bool { return pv.notice.Hidden })
 }
 

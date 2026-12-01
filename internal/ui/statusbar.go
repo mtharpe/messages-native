@@ -101,11 +101,13 @@ func bannerText(b view.Banner) string {
 	case view.BannerCacheMemoryOnly:
 		return bannerCacheMemoryOnly
 	case view.BannerUnpairFailed:
-		return bannerUnpairFailed
+		return view.GaiaUnpairFailedText
 	case view.BannerCacheKeyDeleteFailed:
 		return bannerCacheKeyFailed
 	case view.BannerSessionDeleteFailed:
 		return bannerSessionDeleteFailed
+	case view.BannerLoggedOut:
+		return view.GaiaLoggedOutText
 	default:
 		return ""
 	}

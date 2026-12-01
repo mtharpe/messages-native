@@ -1,8 +1,9 @@
 # Messages Native
 
 A native Google Messages client for Linux and macOS, written in Go with [Fyne](https://fyne.io).
-No Electron and no webview. You pair it with the Google Messages app on your phone by scanning
-a QR code, and the phone stays the SMS/RCS endpoint.
+No Electron and no webview. You pair it with the Google Messages app on your phone through
+your Google account: you paste a copy of a browser sign-in, then tap the emoji the app shows on
+your phone. The phone stays the SMS/RCS endpoint.
 
 ## Product
 
@@ -49,9 +50,19 @@ Supported targets: Linux amd64 (arm64 best effort), and macOS 13 or later on arm
 
 ## Privacy and security
 
-- No password. Pairing is done by QR code; the session keys live only in the OS keychain
-  (Secret Service on Linux, Keychain on macOS). Without a keychain, the session is not saved
-  and you pair again on each launch.
+- No password. To pair, you sign in to Google in a private browser window, copy one request
+  of messages.google.com "as cURL" and paste it into the app's masked field; the app keeps only
+  the Google sign-in cookies it needs. **Those cookies open your whole Google account (Gmail,
+  Drive, Photos), not only Messages.** They live only in the OS keychain (Secret Service on
+  Linux, Keychain on macOS), together with the session keys, and are sent only to Google's
+  Messages servers. Without a keychain, the session is not saved and you pair again on each
+  launch.
+- Logging out of the app does **not** revoke those cookies. To cut the app off for good, sign
+  out that browser session in your Google account: Google Account › Security › Your devices.
+  Signing it out also ends the app's session.
+- Risk we cannot remove: this app teaches that pasting Google cookies is a normal step, and a
+  scammer can ask for the same paste. Paste them only into this app's own field. Nobody,
+  including us, will ever ask you to send them anywhere else (e-mail, a website, a bug report).
 - Messages are cached on disk only in an encrypted file (AES-256-GCM, with the key in the OS
   keychain) under your user cache directory. Someone with the file but not the key can see
   how many conversations and messages there are, how many contact photos are cached, their
@@ -79,7 +90,9 @@ at any time, and using an unofficial client may go against Google's terms of ser
 ## Licence
 
 AGPL-3.0 (see [`LICENSE`](LICENSE)), required by libgm. If you distribute a binary, you must
-also offer its source code.
+also offer its source code. The pairing emoji pictures come from Google's
+[Noto Emoji](https://github.com/googlefonts/noto-emoji) project and keep their own licence,
+Apache 2.0 (`internal/ui/emoji/noto/LICENSE-APACHE`).
 
 ## Working on it
 

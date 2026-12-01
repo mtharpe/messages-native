@@ -59,7 +59,7 @@ type shell struct {
 	center    *fyne.Container
 	banners   *bannerStack
 	status    *statusBar
-	pairing   *pairingView // nil unless shown; the only holder of the QR
+	pairing   *pairingView // nil unless shown; the only holder of the paste
 	main      *mainView    // nil until first shown
 	account   *accountMenu
 	convMenu  *conversationMenu
@@ -96,7 +96,8 @@ func (s *shell) attach(w fyne.Window, extraMenus ...*fyne.Menu) {
 	w.SetMainMenu(fyne.NewMainMenu(menus...))
 }
 
-// close runs when the window closes: stop listening and drop any QR.
+// close runs when the window closes: stop listening, and drop any paste,
+// held sign-in and emoji.
 func (s *shell) close() {
 	s.idle.stop()
 	s.unsubscribe()
@@ -139,7 +140,7 @@ func (s *shell) refreshStatus() {
 	s.showPairing()
 	notice := ""
 	if st.Cause == domain.CauseAuth {
-		notice = signedOutNotice
+		notice = view.GaiaSessionEndedText
 	}
 	s.pairing.setNotice(notice)
 }
@@ -166,7 +167,7 @@ func (s *shell) showPairing() {
 		return
 	}
 	s.main = nil // drop the views of a wiped session
-	s.pairing = newPairingView(s.backend, s.run)
+	s.pairing = newPairingView(s.backend, s.run, s.now)
 	s.center.Objects = []fyne.CanvasObject{s.pairing.object()}
 	s.center.Refresh()
 	s.status.object().Hide()

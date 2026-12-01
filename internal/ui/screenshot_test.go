@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image/color"
 	"image/png"
@@ -49,9 +50,37 @@ func TestScreenshots(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			shoot(t, "1-consent", preview.Options{PairingDelay: longPairing}, func(*harness) {})
-			shoot(t, "2-qr", preview.Options{PairingDelay: longPairing}, func(h *harness) {
+			shoot(t, "2a-paste", preview.Options{PairingDelay: longPairing}, func(h *harness) {
+				pasteInto(t, h.shell.pairing, preview.SampleCookiePaste)
+			})
+			shoot(t, "2b-missing-cookies", preview.Options{PairingDelay: longPairing}, func(h *harness) {
+				pasteInto(t, h.shell.pairing, canaryPaste([]string{"SID", "HSID"}))
 				test.Tap(h.shell.pairing.connect)
-				h.waitFor("QR", func() bool { return h.shell.pairing.qr.Image != nil })
+				h.waitFor("result", func() bool { return h.shell.pairing.pasteResult.Text != "" })
+			})
+			shoot(t, "2c-connecting", preview.Options{PairingDelay: longPairing}, func(h *harness) {
+				pv := h.shell.pairing
+				pasteInto(t, pv, preview.SampleCookiePaste)
+				pv.show(stageConnecting) // what the screen shows until the first update
+			})
+			shoot(t, "2d-emoji", preview.Options{PairingDelay: longPairing}, func(h *harness) {
+				pairByPaste(t, h.shell.pairing)
+				h.waitFor("emoji", func() bool { return h.shell.pairing.stage == stageEmoji })
+			})
+			shoot(t, "2e-wrong-emoji", preview.Options{PairingDelay: quickPairing}, func(h *harness) {
+				h.backend.FailNextGaiaPairing(domain.ErrWrongEmoji)
+				pairByPaste(t, h.shell.pairing)
+				h.waitFor("failed", func() bool { return h.shell.pairing.stage == stageFailed })
+			})
+			shoot(t, "2f-cookies-rejected", preview.Options{PairingDelay: quickPairing}, func(h *harness) {
+				h.backend.FailNextGaiaPairing(domain.ErrCookiesRejected)
+				pairByPaste(t, h.shell.pairing)
+				h.waitFor("failed", func() bool { return h.shell.pairing.stage == stageFailed })
+			})
+			shoot(t, "2g-network-timeout", preview.Options{PairingDelay: quickPairing}, func(h *harness) {
+				h.backend.FailNextGaiaPairing(context.DeadlineExceeded)
+				pairByPaste(t, h.shell.pairing)
+				h.waitFor("failed", func() bool { return h.shell.pairing.stage == stageFailed })
 			})
 			shoot(t, "3-thread", preview.Options{Paired: true}, func(h *harness) {
 				tv := h.openFirst()
@@ -85,11 +114,11 @@ func TestScreenshots(t *testing.T) {
 				h.backend.FailNextUnpair()
 				h.shell.account.logout.Action()
 				h.shell.confirmer.dialog.Confirm()
-				h.waitFor("banner", func() bool { return h.shell.pairing != nil && len(h.shell.banners.root.Objects) == 1 })
+				h.waitFor("banners", func() bool { return h.shell.pairing != nil && len(h.shell.banners.root.Objects) == 2 })
 			})
 			shoot(t, "8-signed-out", preview.Options{Paired: true, PairingDelay: longPairing}, func(h *harness) {
 				h.waitReady()
-				h.backend.SignOutFatal()
+				h.backend.GaiaLoggedOut()
 				h.waitFor("notice", func() bool { return h.shell.pairing != nil && !h.shell.pairing.notice.Hidden })
 			})
 			shoot(t, "9-error", preview.Options{Paired: true}, func(h *harness) {

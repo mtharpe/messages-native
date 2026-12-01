@@ -50,6 +50,20 @@ type Backend interface {
 	// PairingFailed, then closes. Cancelling ctx stops pairing. The Backend
 	// never keeps or logs the QR (docs/security.md R-QR-1).
 	StartPairing(ctx context.Context) (<-chan domain.PairingUpdate, error)
+	// StartGaiaPairing reads the pasted cookies and starts the first
+	// Google-account pairing attempt (gaia.go has the flow). It is called only
+	// from the paste screen's Connect, after the consent screen: nothing may
+	// touch the network before (R-CO-1). paste is zeroed before it returns,
+	// whatever the outcome; the error is a paste problem only, and attempt
+	// failures arrive on the channel. Cancelling ctx cancels the attempt and
+	// drops the cookies. It replaces any pairing in progress.
+	StartGaiaPairing(ctx context.Context, paste []byte) (GaiaPaste, <-chan GaiaUpdate, error)
+	// RetryGaiaPairing starts the next attempt with the cookies still held
+	// (a new emoji), or returns ErrNoPairingAttempt, or ErrPairingInProgress
+	// while an attempt is still running (call it from the Failed screen).
+	RetryGaiaPairing(ctx context.Context) (<-chan GaiaUpdate, error)
+	// CancelGaiaPairing stops any attempt and drops the held cookies.
+	CancelGaiaPairing()
 	// UseHere reclaims the web session after StateActiveElsewhere.
 	UseHere()
 	// Reconnect retries the connection after StateError, which the client

@@ -3,9 +3,9 @@ package ui
 import (
 	"context"
 	"sync"
+	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
@@ -14,79 +14,111 @@ import (
 	"messages-native/internal/domain"
 )
 
-// pairingStage is where the pairing screen is.
+// pairingStage is where the pairing screen is (ADR §14.6):
+// Consent → Paste → Connecting → Emoji → Paired | Failed (retry).
 type pairingStage int
 
 const (
 	stageConsent pairingStage = iota
-	stageStarting
-	stageShowingQR
+	stagePaste
+	stageConnecting
+	stageEmoji
 	stagePaired
 	stageFailed
 )
 
-// consentMaxWidth keeps the consent text readable on wide windows.
-const consentMaxWidth = 520
+// consentMaxWidth keeps the pairing texts readable on wide windows.
+const consentMaxWidth = 560
 
-// pairingView is the consent screen and, after "Connect", the QR code.
-// It is the only holder of the QR bitmap, and drops it on success, cancel,
-// failure and close (docs/security.md R-QR-2).
+// pairingView is the Google-account pairing screen. It holds the paste only
+// between the user's paste and the Connect click, and the emoji only while
+// it is shown; both are dropped on every way out (R-GA-3, R-GA-9).
 type pairingView struct {
 	backend view.Backend
 	run     runner
+	now     func() time.Time
 
-	root     *fyne.Container
-	notice   *widget.Label // why the user must pair again, if any
-	consent  *fyne.Container
-	scan     *fyne.Container
-	message  *widget.Label
-	qr       *canvas.Image
-	connect  *widget.Button
-	cancel   *widget.Button
-	tryAgain *widget.Button
+	root    *fyne.Container
+	notice  *widget.Label // why the user must pair again, if any
+	consent *fyne.Container
+	paste   *fyne.Container
+	attempt *fyne.Container // connecting, emoji, paired, failed
 
-	mu      sync.Mutex // guards stop: Close may come from the window callback
+	accept      *widget.Button
+	entry       *pasteEntry
+	pasteResult *widget.Label // "N of 7 cookies found", or why the paste failed
+	connect     *widget.Button
+
+	stepTitle *widget.Label
+	emoji     *emojiPicture
+	countdown *widget.Label
+	message   *widget.Label
+	cancel    *widget.Button
+	tryAgain  *widget.Button
+	repaste   *widget.Button
+
+	mu      sync.Mutex // guards stop and gen: Close may come from the window callback
 	stop    context.CancelFunc
-	attempt int
+	gen     int // bumped by every attempt and every way out; stale updates are ignored
 	stage   pairingStage
+	ticker  *countdownTicker
+	expires time.Time
 }
 
-func newPairingView(backend view.Backend, run runner) *pairingView {
-	v := &pairingView{backend: backend, run: run}
-
-	title := widget.NewLabelWithStyle(consentTitle, fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-	title.SizeName = "headingText"
-	body := widget.NewLabel(consentBody)
-	body.Wrapping = fyne.TextWrapWord
-	v.connect = widget.NewButton(connectLabel, v.onConnect)
-	v.connect.Importance = widget.HighImportance
-	v.notice = widget.NewLabel("")
-	v.notice.Wrapping = fyne.TextWrapWord
-	v.notice.Importance = widget.WarningImportance
-	v.notice.Hide()
-	v.consent = container.NewVBox(title, v.notice, body, container.NewCenter(v.connect))
-
-	v.qr = canvas.NewImageFromImage(nil)
-	v.qr.FillMode = canvas.ImageFillContain
-	v.qr.ScaleMode = canvas.ImageScalePixels
-	v.qr.SetMinSize(fyne.NewSquareSize(qrDisplaySize))
-	scanTitleLabel := widget.NewLabelWithStyle(scanTitle, fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-	steps := widget.NewLabel(scanSteps)
-	steps.Wrapping = fyne.TextWrapWord
-	steps.Alignment = fyne.TextAlignCenter
-	v.message = widget.NewLabel("")
-	v.message.Alignment = fyne.TextAlignCenter
-	v.message.Wrapping = fyne.TextWrapWord
-	v.cancel = widget.NewButton(cancelLabel, v.onCancel)
-	v.tryAgain = widget.NewButton(tryAgainLabel, v.onConnect)
-	v.tryAgain.Importance = widget.HighImportance
-	v.scan = container.NewVBox(scanTitleLabel, container.NewCenter(v.qr), steps, v.message,
-		container.NewCenter(container.NewHBox(v.cancel, v.tryAgain)))
-
-	column := container.New(&maxWidthLayout{max: consentMaxWidth}, container.NewStack(v.consent, v.scan))
-	v.root = container.NewVBox(layout.NewSpacer(), column, layout.NewSpacer())
+func newPairingView(backend view.Backend, run runner, now func() time.Time) *pairingView {
+	v := &pairingView{backend: backend, run: run, now: now}
+	v.buildConsent()
+	v.buildPaste()
+	v.buildAttempt()
+	column := container.New(&maxWidthLayout{max: consentMaxWidth},
+		container.NewStack(v.consent, v.paste, v.attempt))
+	v.root = container.NewStack(container.NewVScroll(
+		container.NewVBox(layout.NewSpacer(), column, layout.NewSpacer())))
 	v.show(stageConsent)
 	return v
+}
+
+func (v *pairingView) buildConsent() {
+	v.notice = wrappedLabel("")
+	v.notice.Importance = widget.WarningImportance
+	v.notice.Hide()
+	v.accept = widget.NewButton(consentContinueLabel, func() { v.show(stagePaste) })
+	v.accept.Importance = widget.HighImportance
+	v.consent = container.NewVBox(heading(consentTitle), v.notice,
+		wrappedLabel(view.GaiaConsentText), container.NewCenter(v.accept))
+}
+
+func (v *pairingView) buildPaste() {
+	v.entry = newPasteEntry()
+	v.connect = widget.NewButton(connectLabel, v.onConnect)
+	v.connect.Importance = widget.HighImportance
+	v.entry.OnChanged = func(text string) { v.setConnectEnabled(text != "") }
+	v.entry.OnSubmitted = func(string) { v.onConnect() }
+	v.pasteResult = wrappedLabel("")
+	v.pasteResult.Importance = widget.WarningImportance
+	v.pasteResult.Hide()
+	note := wrappedLabel(clipboardNote)
+	note.Importance = widget.LowImportance
+	only := wrappedLabel(pasteOnlyHere)
+	only.Importance = widget.LowImportance
+	back := widget.NewButton(backLabel, func() { v.leaveToConsent() })
+	v.paste = container.NewVBox(heading(pasteTitle), wrappedLabel(pasteSteps), v.entry,
+		v.pasteResult, note, only, container.NewCenter(container.NewHBox(back, v.connect)))
+}
+
+func (v *pairingView) buildAttempt() {
+	v.stepTitle = heading("")
+	v.emoji = newEmojiPicture()
+	v.countdown = widget.NewLabel("")
+	v.countdown.Alignment = fyne.TextAlignCenter
+	v.message = wrappedLabel("")
+	v.message.Alignment = fyne.TextAlignCenter
+	v.cancel = widget.NewButton(cancelLabel, v.onCancel)
+	v.tryAgain = widget.NewButton(tryAgainLabel, v.onTryAgain)
+	v.tryAgain.Importance = widget.HighImportance
+	v.repaste = widget.NewButton(pasteAgainText, v.onPasteAgain)
+	v.attempt = container.NewVBox(v.stepTitle, v.emoji.object(), v.countdown, v.message,
+		container.NewCenter(container.NewHBox(v.cancel, v.tryAgain, v.repaste)))
 }
 
 // setNotice shows why pairing is needed again ("" hides it).
@@ -99,117 +131,271 @@ func (v *pairingView) setNotice(text string) {
 // object is the view's root.
 func (v *pairingView) object() fyne.CanvasObject { return v.root }
 
-// onConnect is the consent click: only now may the network be used (R-CO-1).
-func (v *pairingView) onConnect() {
-	ctx, cancel := context.WithCancel(context.Background())
-	v.mu.Lock()
-	if v.stop != nil {
-		v.stop()
-	}
-	v.stop = cancel
-	v.attempt++
-	attempt := v.attempt
-	v.mu.Unlock()
-	v.show(stageStarting)
+// setPasteResult shows the outcome of reading a paste ("" hides it).
+func (v *pairingView) setPasteResult(text string) {
+	v.pasteResult.SetText(text)
+	v.pasteResult.Hidden = text == ""
+}
 
+func (v *pairingView) setConnectEnabled(on bool) {
+	if on {
+		v.connect.Enable()
+	} else {
+		v.connect.Disable()
+	}
+}
+
+// onConnect is the only path to the network (R-CO-1): the paste goes to the
+// backend, which zeroes it; the field, its undo history and the system
+// clipboard are emptied first (R-GA-3).
+func (v *pairingView) onConnect() {
+	if v.stage != stagePaste || v.entry.Text == "" {
+		return
+	}
+	paste := v.entry.take()
+	clearClipboard()
+	ctx, gen := v.begin()
+	v.setPasteResult("")
+	v.show(stageConnecting)
 	go func() {
-		updates, err := v.backend.StartPairing(ctx)
-		if err != nil {
-			v.run(func() { v.finish(attempt, stageFailed) })
-			return
+		info, updates, err := v.backend.StartGaiaPairing(ctx, paste)
+		v.run(func() { v.started(gen, info, updates, err) })
+	}()
+}
+
+// started handles StartGaiaPairing's answer: a paste problem goes back to the
+// paste screen with its reason, otherwise the attempt's updates follow.
+func (v *pairingView) started(gen int, info view.GaiaPaste, updates <-chan view.GaiaUpdate, err error) {
+	if !v.isCurrent(gen) {
+		return
+	}
+	if err != nil {
+		v.end(gen)
+		text := pasteErrorText(err)
+		if info.Total > 0 {
+			text = cookiesFoundText(info.Found, info.Total, info.Missing)
 		}
+		v.setPasteResult(text)
+		v.show(stagePaste)
+		return
+	}
+	v.follow(gen, updates)
+}
+
+func (v *pairingView) onTryAgain() {
+	ctx, gen := v.begin()
+	v.show(stageConnecting)
+	go func() {
+		updates, err := v.backend.RetryGaiaPairing(ctx)
+		v.run(func() {
+			if err != nil {
+				v.end(gen)
+				v.fail(view.GaiaUpdate{Step: domain.PairingFailed, Err: err})
+				return
+			}
+			v.follow(gen, updates)
+		})
+	}()
+}
+
+// follow applies an attempt's updates on the UI goroutine.
+func (v *pairingView) follow(gen int, updates <-chan view.GaiaUpdate) {
+	go func() {
 		for u := range updates {
-			v.run(func() { v.apply(attempt, u) })
+			v.run(func() { v.apply(gen, u) })
 		}
 	}()
 }
 
-// apply handles one pairing update on the UI goroutine. Updates from an
-// older attempt (after Cancel or Try again) are ignored.
-func (v *pairingView) apply(attempt int, u domain.PairingUpdate) {
-	if !v.isCurrent(attempt) {
+// apply handles one update. Updates of an older attempt (after Cancel, Try
+// again or close) are ignored.
+func (v *pairingView) apply(gen int, u view.GaiaUpdate) {
+	if !v.isCurrent(gen) {
 		return
 	}
 	switch u.Step {
-	case domain.PairingQR:
-		img, err := renderQR(u.QR)
-		if err != nil {
-			v.finish(attempt, stageFailed)
+	case domain.PairingEmoji:
+		if !validPairingEmoji(u.Emoji) {
+			v.end(gen)
+			v.backend.CancelGaiaPairing()
+			v.fail(view.GaiaUpdate{Step: domain.PairingFailed, Err: errBadEmoji})
 			return
 		}
-		v.qr.Image = img
-		v.qr.Refresh()
-		v.show(stageShowingQR)
+		v.emoji.set(u.Emoji)
+		v.expires = u.Deadline
+		v.show(stageEmoji)
 	case domain.PairingSucceeded:
-		v.finish(attempt, stagePaired)
+		v.end(gen)
+		v.show(stagePaired)
 	case domain.PairingFailed:
-		v.finish(attempt, stageFailed)
+		v.end(gen)
+		v.fail(u)
 	}
 }
 
-func (v *pairingView) isCurrent(attempt int) bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return attempt == v.attempt && v.stop != nil
-}
-
-// finish ends the attempt: the QR is dropped in every outcome.
-func (v *pairingView) finish(attempt int, stage pairingStage) {
-	if !v.isCurrent(attempt) {
+// fail shows a failed attempt: its reason, and "Try again" while the held
+// sign-in allows it, else "Paste again".
+func (v *pairingView) fail(u view.GaiaUpdate) {
+	if userCancelled(u.Err) {
+		v.show(stagePaste)
 		return
 	}
-	v.dropQR()
+	text := failureText(u.Err)
+	if !noAttemptsLine(u.Err) {
+		text += "\n" + attemptsText(u.AttemptsLeft)
+	}
+	v.message.SetText(text)
+	v.tryAgain.Hidden = u.AttemptsLeft <= 0
+	v.repaste.Hidden = false
+	if u.AttemptsLeft <= 0 {
+		v.repaste.Importance = widget.HighImportance
+	} else {
+		v.repaste.Importance = widget.MediumImportance
+	}
+	v.show(stageFailed)
+}
+
+// begin starts a new attempt generation with its own context.
+func (v *pairingView) begin() (context.Context, int) {
+	ctx, cancel := context.WithCancel(context.Background())
 	v.mu.Lock()
-	v.stop() // releases the context; pairing has ended anyway
-	v.stop = nil
-	v.mu.Unlock()
-	v.show(stage)
+	defer v.mu.Unlock()
+	if v.stop != nil {
+		v.stop()
+	}
+	v.stop = cancel
+	v.gen++
+	return ctx, v.gen
 }
 
-func (v *pairingView) onCancel() {
-	v.Close()
-	v.show(stageConsent)
+func (v *pairingView) isCurrent(gen int) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return gen == v.gen && v.stop != nil
 }
 
-// Close stops pairing and drops the QR. Safe to call more than once.
-func (v *pairingView) Close() {
+// end releases the attempt's context once the attempt is over.
+func (v *pairingView) end(gen int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if gen == v.gen && v.stop != nil {
+		v.stop()
+		v.stop = nil
+	}
+}
+
+// abandon cancels any attempt and makes its updates stale.
+func (v *pairingView) abandon() {
 	v.mu.Lock()
 	if v.stop != nil {
 		v.stop()
 		v.stop = nil
 	}
-	v.attempt++
+	v.gen++
 	v.mu.Unlock()
-	v.dropQR()
 }
 
-func (v *pairingView) dropQR() {
-	v.qr.Image = nil
-	v.qr.Refresh()
+// onCancel stops the attempt; the backend drops the cookies, so the user
+// pastes again.
+func (v *pairingView) onCancel() {
+	v.abandon()
+	v.backend.CancelGaiaPairing()
+	v.show(stagePaste)
 }
 
-// show switches the visible parts for a stage.
+// onPasteAgain leaves a failed attempt for a new paste; any sign-in still
+// held for "Try again" is dropped.
+func (v *pairingView) onPasteAgain() {
+	v.abandon()
+	v.backend.CancelGaiaPairing()
+	v.show(stagePaste)
+}
+
+// leaveToConsent is Back on the paste screen: the paste is wiped.
+func (v *pairingView) leaveToConsent() {
+	v.wipePaste()
+	v.setPasteResult("")
+	v.show(stageConsent)
+}
+
+// wipePaste empties the field and, if it held a paste, the clipboard it came
+// from (R-GA-3): leaving without Connect must not leave the cookies there. An
+// empty field leaves an unrelated clipboard alone.
+func (v *pairingView) wipePaste() {
+	if v.entry.Text != "" {
+		clearClipboard()
+	}
+	v.entry.wipe()
+}
+
+// Close stops pairing and drops the paste, the held cookies and the emoji.
+// Safe to call more than once.
+func (v *pairingView) Close() {
+	v.abandon()
+	v.backend.CancelGaiaPairing()
+	v.wipePaste()
+	v.stopCountdown()
+	v.emoji.clear()
+}
+
+// show switches the visible panel for a stage.
 func (v *pairingView) show(stage pairingStage) {
 	v.stage = stage
-	if stage == stageConsent {
-		v.scan.Hide()
-		v.consent.Show()
-		return
+	if stage != stageEmoji {
+		v.stopCountdown()
+		v.emoji.clear()
 	}
-	v.consent.Hide()
-	v.scan.Show()
-	v.qr.Hidden = stage != stageShowingQR
-	v.cancel.Hidden = stage == stagePaired || stage == stageFailed
-	v.tryAgain.Hidden = stage != stageFailed
+	v.consent.Hidden = stage != stageConsent
+	v.paste.Hidden = stage != stagePaste
+	v.attempt.Hidden = stage < stageConnecting
+	if stage == stagePaste {
+		v.setConnectEnabled(v.entry.Text != "")
+	}
+	if stage >= stageConnecting {
+		v.showAttempt(stage)
+	}
+	v.root.Refresh()
+}
+
+func (v *pairingView) showAttempt(stage pairingStage) {
+	v.cancel.Hidden = stage != stageConnecting && stage != stageEmoji
+	if stage != stageFailed {
+		v.tryAgain.Hidden, v.repaste.Hidden = true, true
+	}
+	v.countdown.Hidden = stage != stageEmoji
 	switch stage {
-	case stageStarting:
-		v.message.SetText(startingText)
-	case stageShowingQR:
+	case stageConnecting:
+		v.stepTitle.SetText(connectingTitle)
 		v.message.SetText("")
+	case stageEmoji:
+		v.stepTitle.SetText(emojiTitle)
+		v.message.SetText("")
+		v.startCountdown()
 	case stagePaired:
+		v.stepTitle.SetText("")
 		v.message.SetText(pairedText)
 	case stageFailed:
-		v.message.SetText(pairFailedText)
+		v.stepTitle.SetText(failedTitle)
 	}
-	v.scan.Refresh()
+}
+
+func heading(text string) *widget.Label {
+	l := widget.NewLabelWithStyle(text, fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+	l.SizeName = "headingText"
+	l.Wrapping = fyne.TextWrapWord
+	return l
+}
+
+func wrappedLabel(text string) *widget.Label {
+	l := widget.NewLabel(text)
+	l.Wrapping = fyne.TextWrapWord
+	return l
+}
+
+// clearClipboard empties the system clipboard after the paste was taken
+// (R-GA-3). Clipboard managers keep their own history: the paste screen says so.
+func clearClipboard() {
+	if app := fyne.CurrentApp(); app != nil {
+		app.Clipboard().SetContent("")
+	}
 }

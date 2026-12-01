@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ type memSecrets struct {
 	loadErr, saveErr, deleteEr error
 	saves, deletes             int
 	log                        *opLog
+	onSave                     func() // test hook, run on each Save under s.mu
 }
 
 func (s *memSecrets) Load() (domain.SessionData, error) {
@@ -59,6 +61,9 @@ func (s *memSecrets) Save(blob domain.SessionData) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.saves++
+	if s.onSave != nil {
+		s.onSave()
+	}
 	if s.saveErr != nil {
 		return s.saveErr
 	}
@@ -149,6 +154,38 @@ type spyMessenger struct {
 	thumbMu                   sync.Mutex
 	thumbCalls                [][]string // the IDs of every ParticipantThumbnails call
 	thumbInFlight, thumbPeak  int
+	gaiaMu                    sync.Mutex
+	gaiaSeen                  []map[string]string // a copy of the cookies of each StartGaiaPairing
+	closed                    atomic.Bool         // Close was called
+	closedBlob                []byte              // optional final SessionBlob after Close
+}
+
+// StartGaiaPairing records the cookies it was given (fake values only), then
+// runs the fake's Gaia flow.
+func (m *spyMessenger) StartGaiaPairing(ctx context.Context, cookies domain.GoogleCookies) (<-chan domain.PairingUpdate, error) {
+	m.gaiaMu.Lock()
+	m.gaiaSeen = append(m.gaiaSeen, maps.Clone(cookies.Reveal()))
+	m.gaiaMu.Unlock()
+	return m.Messenger.StartGaiaPairing(ctx, cookies)
+}
+
+func (m *spyMessenger) gaiaCalls() []map[string]string {
+	m.gaiaMu.Lock()
+	defer m.gaiaMu.Unlock()
+	return slices.Clone(m.gaiaSeen)
+}
+
+// Close records the call, then closes the fake.
+func (m *spyMessenger) Close() error {
+	m.closed.Store(true)
+	return m.Messenger.Close()
+}
+
+func (m *spyMessenger) SessionBlob() (domain.SessionData, error) {
+	if m.closed.Load() && m.closedBlob != nil {
+		return slices.Clone(m.closedBlob), nil
+	}
+	return m.Messenger.SessionBlob()
 }
 
 // thumbsFunc scripts the phone's contact photos for one call.

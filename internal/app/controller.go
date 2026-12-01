@@ -57,12 +57,16 @@ type Controller struct {
 	unknownSince map[string]time.Time         // timed-out sends of this launch, see inGrace
 	laneRunning  bool
 	av           *avatarState // contact photos, see avatars.go (own lock: av.mu, then mu)
+	gaia         *gaiaState   // held cookies between pairing attempts, see gaia_pairing.go (own lock)
 	// beforeAvatarPut is a test seam (nil in production): it runs between
 	// the generation check and the cache write of a phone answer.
 	beforeAvatarPut func()
 	// afterAvatarReset is a test seam (nil in production): it runs in
 	// wipeCache after the first photo reset, before the store is wiped.
 	afterAvatarReset func()
+	// beforeGaiaEnd is a test seam (nil in production): it runs in a pairing
+	// worker after its last update went out, before the attempt is marked over.
+	beforeGaiaEnd func()
 }
 
 var _ view.Backend = (*Controller)(nil)
@@ -83,6 +87,7 @@ func New(deps Deps) *Controller {
 		grace:        config.UnknownOutcomeGrace,
 		unknownSince: map[string]time.Time{},
 		av:           newAvatarState(),
+		gaia:         &gaiaState{},
 	}
 }
 
@@ -153,11 +158,11 @@ func (c *Controller) cache() cache.Store {
 
 // goWork runs fn on its own goroutine, tracked for Close. Once Close has
 // started it refuses new work, so work.Add never races work.Wait.
-func (c *Controller) goWork(fn func()) {
+func (c *Controller) goWork(fn func()) bool {
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
-		return
+		return false
 	}
 	c.work.Add(1)
 	c.mu.Unlock()
@@ -165,6 +170,7 @@ func (c *Controller) goWork(fn func()) {
 		defer c.work.Done()
 		fn()
 	}()
+	return true
 }
 
 // requestCtx bounds one phone request and ends with the Controller.
@@ -173,10 +179,11 @@ func (c *Controller) requestCtx(timeout time.Duration) (context.Context, context
 }
 
 // Close stops the Controller. Order: refuse new work and cancel requests,
-// let running work finish (a logout completes), save the session one last
-// time while the Messenger is still open (a token refresh just before quit
-// is never lost, R-KC-4), then close the Messenger, which ends the event
-// loop, and finally the cache.
+// drop held pairing cookies, let running work finish (a logout completes),
+// close the Messenger, which folds the live Google cookie jar into the
+// session and ends the event loop, then save the session one last time (a
+// token refresh or cookie rotation just before quit is never lost, R-KC-4,
+// R-GA-6; SessionBlob still answers after Close), and finally the cache.
 func (c *Controller) Close() error {
 	c.mu.Lock()
 	if c.closing {
@@ -189,16 +196,19 @@ func (c *Controller) Close() error {
 		c.reconnect.Stop()
 	}
 	c.mu.Unlock()
+	c.CancelGaiaPairing() // the held cookies go with the window
 	c.work.Wait()
 	if c.messenger == nil {
 		return nil
 	}
-	if c.isPaired() {
-		c.saveSession()
-	}
 	err := c.messenger.Close() // closes Events
 	if c.loopDone != nil {
 		<-c.loopDone
+	}
+	// After Close: it folded the live Google cookie jar into the session, and
+	// SessionBlob still answers (R-GA-6, clean shutdown). One save, the whole jar.
+	if c.isPaired() {
+		c.saveSession()
 	}
 	if s := c.cache(); s != nil {
 		_ = s.Close()

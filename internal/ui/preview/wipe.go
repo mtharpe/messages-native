@@ -9,13 +9,15 @@ import (
 
 // Logout implements view.Backend: the fake unpairs, and the Unpaired state
 // clears everything (onState). A forced Unpair failure (FailNextUnpair)
-// still wipes, and raises BannerUnpairFailed, as the Controller must.
+// still wipes, and raises BannerUnpairFailed, as the Controller must. Both
+// raise BannerLoggedOut: the pasted cookies are not revoked (R-GA-8).
 func (b *Backend) Logout() {
 	b.mu.Lock()
 	failUnpair := b.failNextUnpair
 	b.failNextUnpair = false
 	b.mu.Unlock()
 	b.goRun(func(ctx context.Context) {
+		b.addBanner(view.BannerLoggedOut)
 		if failUnpair {
 			b.addBanner(view.BannerUnpairFailed)
 			b.fake.SetState(domain.StateUnpaired, nil) // local wipe anyway

@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
 	"messages-native/internal/ui/preview"
 	mntheme "messages-native/internal/ui/theme"
@@ -89,17 +90,58 @@ func (q *uiQueue) waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// spyBackend counts StartPairing calls, to prove consent comes first.
+// spyBackend counts pairing calls, to prove consent comes first and that the
+// QR path is never used (ADR §14.6).
 type spyBackend struct {
 	*preview.Backend
-	pairingCalls atomic.Int32
+	pairingCalls atomic.Int32 // Google-account attempts: StartGaiaPairing and RetryGaiaPairing
+	qrCalls      atomic.Int32 // StartPairing (QR): must stay 0
+	cancels      atomic.Int32 // CancelGaiaPairing
 	lastCtx      atomic.Pointer[context.Context]
 }
 
 func (s *spyBackend) StartPairing(ctx context.Context) (<-chan domain.PairingUpdate, error) {
+	s.qrCalls.Add(1)
+	return s.Backend.StartPairing(ctx)
+}
+
+func (s *spyBackend) StartGaiaPairing(ctx context.Context, paste []byte) (view.GaiaPaste, <-chan view.GaiaUpdate, error) {
 	s.pairingCalls.Add(1)
 	s.lastCtx.Store(&ctx)
-	return s.Backend.StartPairing(ctx)
+	return s.Backend.StartGaiaPairing(ctx, paste)
+}
+
+func (s *spyBackend) RetryGaiaPairing(ctx context.Context) (<-chan view.GaiaUpdate, error) {
+	s.pairingCalls.Add(1)
+	s.lastCtx.Store(&ctx)
+	return s.Backend.RetryGaiaPairing(ctx)
+}
+
+func (s *spyBackend) CancelGaiaPairing() {
+	s.cancels.Add(1)
+	s.Backend.CancelGaiaPairing()
+}
+
+// pairByPaste goes through consent and pastes the sample cookies the way a
+// user does (clipboard, then the paste shortcut), then clicks Connect.
+func pairByPaste(t *testing.T, pv *pairingView) {
+	t.Helper()
+	pasteInto(t, pv, preview.SampleCookiePaste)
+	test.Tap(pv.connect)
+}
+
+// pasteInto accepts consent and pastes text into the masked field.
+func pasteInto(t *testing.T, pv *pairingView, text string) {
+	t.Helper()
+	if pv.stage == stageConsent {
+		test.Tap(pv.accept)
+	}
+	if pv.stage != stagePaste {
+		t.Fatalf("stage %v, want the paste screen", pv.stage)
+	}
+	clip := fyne.CurrentApp().Clipboard()
+	clip.SetContent(text)
+	pv.entry.TypedShortcut(&fyne.ShortcutPaste{Clipboard: clip})
 }
 
 // sharedApp is the one Fyne test app of this package. A new app per test
@@ -185,6 +227,8 @@ func visibleTexts(w fyne.Window) []string {
 		case *widget.Label:
 			out = append(out, v.Text)
 		case *widget.Entry:
+			out = append(out, v.Text)
+		case *pasteEntry:
 			out = append(out, v.Text)
 		case *widget.RichText:
 			out = append(out, v.String())

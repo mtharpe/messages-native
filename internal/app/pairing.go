@@ -48,6 +48,7 @@ func (c *Controller) StartPairing(ctx context.Context) (<-chan domain.PairingUpd
 func (c *Controller) onPaired() {
 	c.setPaired(true)
 	c.setBanner(view.BannerUnpairFailed, false)
+	c.setBanner(view.BannerLoggedOut, false)
 	c.goWork(func() {
 		c.openCache() // the disk cache starts with the pairing (L5)
 		c.loadPending()

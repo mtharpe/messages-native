@@ -191,7 +191,7 @@ func TestRealControllerPairSendLogout(t *testing.T) {
 	if rh.shell.pairing == nil {
 		t.Fatal("first launch must show the pairing screen")
 	}
-	test.Tap(rh.shell.pairing.connect)
+	pairByPaste(t, rh.shell.pairing)
 	rh.waitFor("the list after pairing", func() bool {
 		return rh.shell.main != nil && len(rh.shell.main.list.items) > 0 && rh.ctrl.Status().State == domain.StateReady
 	})
@@ -222,7 +222,7 @@ func TestRealControllerPairSendLogout(t *testing.T) {
 func TestRealControllerFatalAuthNoticeStays(t *testing.T) {
 	rh := newRealHarness(t)
 	rh.queue.drain()
-	test.Tap(rh.shell.pairing.connect)
+	pairByPaste(t, rh.shell.pairing)
 	rh.waitFor("Ready", func() bool { return rh.shell.main != nil && rh.ctrl.Status().State == domain.StateReady })
 
 	rh.messenger.Load().SetStateWithCause(domain.StateUnpaired, domain.CauseAuth, nil)
@@ -250,7 +250,7 @@ func TestRealControllerCrashMidSendIsUnconfirmed(t *testing.T) {
 
 	first := launchReal(t, env)
 	first.queue.drain()
-	test.Tap(first.shell.pairing.connect)
+	pairByPaste(t, first.shell.pairing)
 	first.waitFor("the session saved", first.secrets.saved)
 	first.openConv(convID)
 	first.shell.main.composer.entry.SetText(lost)
@@ -300,7 +300,7 @@ func TestRealControllerLocalPinSurvivesRestart(t *testing.T) {
 	env := realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir()}
 	first := launchReal(t, env)
 	first.queue.drain()
-	test.Tap(first.shell.pairing.connect)
+	pairByPaste(t, first.shell.pairing)
 	first.waitFor("the session saved", first.secrets.saved)
 	first.waitFor("the list", func() bool { return first.shell.main != nil && len(first.shell.main.list.items) == 3 })
 	target := first.shell.main.list.items[1]

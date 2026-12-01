@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"time"
 
@@ -23,7 +24,7 @@ const previewConvID = "conv-1"
 func main() {
 	paired := flag.Bool("paired", false, "start with a session (skip the pairing screen)")
 	history := flag.Int("history", 0, "synthetic older messages per thread, to test paging")
-	pairingDelay := flag.Duration("pairing-delay", 4*time.Second, "how long the fake QR stays up")
+	pairingDelay := flag.Duration("pairing-delay", 4*time.Second, "how long the fake emoji waits before pairing succeeds")
 	incoming := flag.Duration("incoming", 0, "deliver a fake message at this interval (0: off)")
 	pins := flag.Int("pins", 0, "pin the first N conversations (0-6)")
 	extra := flag.Int("extra", 0, "add N fictional conversations to the list")
@@ -86,6 +87,22 @@ func previewMenu(b *preview.Backend) *fyne.Menu {
 		fyne.NewMenuItem("Pinned: 6", func() { b.SetPinCount(6) }),
 		fyne.NewMenuItem("Fail the next unpair (offline logout)", b.FailNextUnpair),
 		fyne.NewMenuItem("Fatal auth error (signed out)", func() { go b.SignOutFatal() }),
+		fyne.NewMenuItem("Google ended the session", func() { go b.GaiaLoggedOut() }),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("Copy sample cookies (fake values)", func() {
+			fyne.CurrentApp().Clipboard().SetContent(preview.SampleCookiePaste)
+		}),
+		gaiaFailure("Next pairing: wrong emoji", b, domain.ErrWrongEmoji),
+		gaiaFailure("Next pairing: phone not tapped in time", b, domain.ErrPairingTimeout),
+		gaiaFailure("Next pairing: cookies rejected", b, domain.ErrCookiesRejected),
+		gaiaFailure("Next pairing: phone unreachable", b, domain.ErrPhoneUnreachable),
+		gaiaFailure("Next pairing: no phone on the account", b, domain.ErrNoPhoneOnAccount),
+		gaiaFailure("Next pairing: declined on the phone", b, domain.ErrPairingCancelled),
+		gaiaFailure("Next pairing: network timeout", b, context.DeadlineExceeded),
 		fyne.NewMenuItem("Connection error", func() { go b.FailConnection() }),
 	)
+}
+
+func gaiaFailure(label string, b *preview.Backend, err error) *fyne.MenuItem {
+	return fyne.NewMenuItem(label, func() { b.FailNextGaiaPairing(err) })
 }
