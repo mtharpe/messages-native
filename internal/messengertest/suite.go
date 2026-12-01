@@ -40,6 +40,8 @@ func Run(t *testing.T, newMessenger factory, opts ...Option) {
 		{"GaiaPairingNeedsCookies", testGaiaPairingNeedsCookies},
 		{"GaiaFailures", testGaiaFailures},
 		{"GaiaLoggedOut", testGaiaLoggedOut},
+		{"PausedIsDisconnected", testPausedIsDisconnected},
+		{"UseHereTakesOver", testUseHereTakesOver},
 		{"Close", testClose},
 	}
 	for _, tc := range cases {

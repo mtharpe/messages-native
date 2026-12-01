@@ -38,11 +38,13 @@ type timing struct {
 	qrLifetime  time.Duration
 	settleDelay time.Duration
 	cookieCheck time.Duration
+	takeOver    time.Duration
 }
 
 var realTiming = timing{
 	now: time.Now, after: time.After, qrLifetime: qrLifetime,
 	settleDelay: pairSettleDelay, cookieCheck: config.CookieCheckInterval,
+	takeOver: config.TakeOverTimeout,
 }
 
 // Client implements domain.Messenger over the Google Messages web protocol.
@@ -65,6 +67,8 @@ type Client struct {
 	connected   bool
 	connecting  bool
 	pairing     *pairingRun
+	paused      bool   // displaced or take-over failed: only UseHere connects (R-MM-3)
+	takingOver  uint64 // generation of the take-over awaiting confirmation; 0 = none
 	closed      bool
 	lifetime    context.Context
 	endLifetime context.CancelFunc

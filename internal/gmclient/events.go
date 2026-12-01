@@ -48,9 +48,11 @@ func (c *Client) handleEvent(raw any) {
 	switch evt := raw.(type) {
 	case *libgm.WrappedMessage:
 		c.watchdog.dataReceived()
+		c.confirmTakeOver()
 		c.handleMessage(evt.Message, evt.IsOld)
 	case *gmproto.Conversation:
 		c.watchdog.dataReceived()
+		c.confirmTakeOver()
 		c.routing.learnConversation(evt)
 		if conv, ok := convertConversation(evt); ok {
 			c.emit(domain.ConversationUpdated{Conversation: conv})
@@ -118,13 +120,17 @@ func statusKey(tmpID, messageID string) string {
 // handleAlert maps the phone's session alerts.
 func (c *Client) handleAlert(alert gmproto.AlertType) {
 	switch alert {
-	case gmproto.AlertType_BROWSER_INACTIVE,
-		gmproto.AlertType_BROWSER_INACTIVE_FROM_TIMEOUT,
+	case gmproto.AlertType_BROWSER_INACTIVE:
+		// Another device took the session: pause (§15.2).
+		c.displaced(domain.CauseDisplaced)
+	case gmproto.AlertType_BROWSER_INACTIVE_FROM_TIMEOUT,
 		gmproto.AlertType_BROWSER_INACTIVE_FROM_INACTIVITY:
-		c.setState(domain.StateActiveElsewhere, nil)
+		// Not a take-over: our own session went idle. Stay active and re-arm
+		// it (the watchdog sends SetActiveSession).
+		c.watchdog.stalled()
 	case gmproto.AlertType_BROWSER_ACTIVE:
 		c.watchdog.dataReceived()
-		c.recoverTo(domain.StateActiveElsewhere)
+		c.confirmTakeOver()
 	}
 }
 
@@ -167,6 +173,7 @@ func (c *Client) sessionLost() {
 	c.mu.Lock()
 	live := c.dropConnection()
 	c.setSession(nil)
+	c.paused = false
 	c.state = domain.StateUnpaired
 	c.mu.Unlock()
 	if live != nil {

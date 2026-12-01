@@ -24,9 +24,17 @@ type Messenger interface {
 	// Cancelling ctx stops pairing.
 	StartGaiaPairing(ctx context.Context, cookies GoogleCookies) (<-chan PairingUpdate, error)
 	// Connect opens the connection with the current session (ErrNotPaired
-	// without one). State changes arrive as ConnStateChanged events.
+	// without one). State changes arrive as ConnStateChanged events. While
+	// Paused it refuses with ErrInvalidArgument: only UseHere leaves Paused
+	// (R-MM-3). The app calls it right after pairing, never at launch (§15.3).
 	Connect(ctx context.Context) error
-	// UseHere reclaims the single active web session after StateActiveElsewhere.
+	// UseHere takes the single active session for this device. Connected: it
+	// re-claims it (SetActiveSession). Not connected with a session (Paused,
+	// or a launch that never connected): it is the take-over. It emits
+	// StateTakingOver, connects, and returns once connected. StateReady
+	// follows when the phone confirms, or StateActiveElsewhere with
+	// CauseTakeOverFailed after config.TakeOverTimeout. ErrNotPaired without
+	// a session. It is the only way out of Paused (R-MM-3).
 	UseHere(ctx context.Context) error
 	// ListConversations returns at most limit conversations (limit > 0),
 	// most recent activity first.

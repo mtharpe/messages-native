@@ -17,13 +17,19 @@ const (
 	StateReconnecting
 	// StatePhoneOffline: connected to the relay, but the phone does not respond.
 	StatePhoneOffline
-	// StateActiveElsewhere: another Messages for Web session took over;
-	// Messenger.UseHere reclaims it.
+	// StateActiveElsewhere is PAUSED (docs/architecture.md §15.2): the client
+	// is disconnected and keeps its session; ConnStateChanged.Cause says why
+	// (CauseDisplaced, CauseStartedPaused, CauseTakeOverFailed). Nothing
+	// leaves it but Messenger.UseHere (R-MM-3).
 	StateActiveElsewhere
 	// StateError: an error the client does not recover from by itself. With
 	// CauseNetwork or CauseServer (e.g. offline at launch) the app may call
 	// Connect again later; the session is kept.
 	StateError
+	// StateTakingOver: UseHere is connecting to take the session back. It ends
+	// in StateReady once the phone confirms, or StateActiveElsewhere with
+	// CauseTakeOverFailed after config.TakeOverTimeout.
+	StateTakingOver
 )
 
 var connStateNames = map[ConnState]string{
@@ -35,6 +41,7 @@ var connStateNames = map[ConnState]string{
 	StatePhoneOffline:    "PhoneOffline",
 	StateActiveElsewhere: "ActiveElsewhere",
 	StateError:           "Error",
+	StateTakingOver:      "TakingOver",
 }
 
 // AllConnStates lists every state, in declaration order.
@@ -42,6 +49,7 @@ func AllConnStates() []ConnState {
 	return []ConnState{
 		StateUnpaired, StatePairing, StateConnecting, StateReady,
 		StateReconnecting, StatePhoneOffline, StateActiveElsewhere, StateError,
+		StateTakingOver,
 	}
 }
 

@@ -10,9 +10,16 @@ import (
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
 
 	"messages-native/internal/domain"
 )
+
+// The paired device's name on the phone (Messages › Device pairing) comes
+// from libgm's package-level BrowserDetails, sent at pairing; libgm's default
+// is "libgm". Set it once, before any pairing, as the mautrix bridge does
+// with its device_meta config. Existing pairings keep their old name.
+func init() { util.BrowserDetailsMessage.OS = deviceName }
 
 // libgmProtocol adapts *libgm.Client to protocol.
 type libgmProtocol struct {

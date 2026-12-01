@@ -33,6 +33,8 @@ const (
 	// remoteUnpairTimeout bounds the phone/Google unpair request at logout
 	// (R-GA-8: best effort, then the local wipe always happens).
 	remoteUnpairTimeout = 5 * time.Second
+	// deviceName is how this computer is listed on the phone.
+	deviceName = "Messages Native"
 	// mediaPlaceholder stands for media, which v1 does not show.
 	mediaPlaceholder = "[Attachment]"
 )

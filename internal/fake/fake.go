@@ -52,6 +52,12 @@ type Messenger struct {
 	gaiaSession  bool
 	gaiaUnpairs  int
 
+	// Several machines (takeover.go).
+	paused       bool // displaced or take-over failed: only UseHere connects
+	failTakeOver bool
+	connects     int // Connect calls plus take-overs
+	claims       int // session claims (SetActiveSession, explicit or after connect)
+
 	events   chan domain.Event
 	emitMu   sync.Mutex
 	done     chan struct{}
@@ -131,8 +137,8 @@ func (m *Messenger) guard(ctx context.Context) error {
 // isConnected reports whether queries and sends are allowed. Call with mu held.
 func (m *Messenger) isConnected() bool {
 	switch m.state {
-	case domain.StateReady, domain.StateReconnecting, domain.StatePhoneOffline, domain.StateActiveElsewhere:
-		return true
+	case domain.StateReady, domain.StateReconnecting, domain.StatePhoneOffline, domain.StateTakingOver:
+		return true // paused (ActiveElsewhere) is disconnected (§15.2)
 	default:
 		return false
 	}

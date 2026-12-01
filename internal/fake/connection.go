@@ -2,6 +2,7 @@ package fake
 
 import (
 	"context"
+	"fmt"
 
 	"messages-native/internal/domain"
 )
@@ -17,6 +18,11 @@ func (m *Messenger) Connect(ctx context.Context) error {
 		m.mu.Unlock()
 		return domain.ErrNotPaired
 	}
+	if m.paused {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: paused, use UseHere", domain.ErrInvalidArgument)
+	}
+	m.connects++
 	m.state = domain.StateReady
 	m.mu.Unlock()
 	m.emit(
@@ -26,24 +32,40 @@ func (m *Messenger) Connect(ctx context.Context) error {
 	return nil
 }
 
-// UseHere returns to Ready from ActiveElsewhere; otherwise it does nothing.
+// UseHere re-claims the session when connected; when paused (or never
+// connected) with a session it takes over: TakingOver, then Ready, or Paused
+// with CauseTakeOverFailed after FailNextTakeOver (docs/architecture.md §15.2).
 func (m *Messenger) UseHere(ctx context.Context) error {
 	m.mu.Lock()
 	if err := m.guard(ctx); err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	if !m.isConnected() {
-		m.mu.Unlock()
-		return domain.ErrNotConnected
-	}
-	if m.state != domain.StateActiveElsewhere {
+	if m.isConnected() && m.state != domain.StateTakingOver {
+		m.claims++
 		m.mu.Unlock()
 		return nil
 	}
-	m.state = domain.StateReady
+	if !m.paired {
+		m.mu.Unlock()
+		return domain.ErrNotPaired
+	}
+	fail := m.failTakeOver
+	m.failTakeOver = false
+	m.paused = fail
+	m.connects++
+	m.claims++ // libgm's postConnect claims the session
+	m.state = domain.StateTakingOver
+	next, cause := domain.StateReady, domain.CauseNone
+	if fail {
+		next, cause = domain.StateActiveElsewhere, domain.CauseTakeOverFailed
+	}
+	m.state = next
 	m.mu.Unlock()
-	m.emit(domain.ConnStateChanged{State: domain.StateReady})
+	m.emit(
+		domain.ConnStateChanged{State: domain.StateTakingOver},
+		domain.ConnStateChanged{State: next, Cause: cause},
+	)
 	return nil
 }
 
@@ -61,7 +83,7 @@ func (m *Messenger) Unpair(ctx context.Context) error {
 	if m.gaiaSession {
 		m.gaiaUnpairs++
 	}
-	m.paired, m.gaiaSession = false, false
+	m.paired, m.gaiaSession, m.paused = false, false, false
 	m.state = domain.StateUnpaired
 	m.mu.Unlock()
 	m.emit(domain.ConnStateChanged{State: domain.StateUnpaired})

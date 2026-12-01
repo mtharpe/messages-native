@@ -346,6 +346,7 @@ var fastTiming = timing{
 	qrLifetime:  20 * time.Millisecond,
 	settleDelay: 10 * time.Millisecond,
 	cookieCheck: 5 * time.Millisecond,
+	takeOver:    testWait,
 }
 
 func newTestClient(ph *phone, opts Options) *Client {

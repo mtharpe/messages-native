@@ -40,13 +40,17 @@ func TestRefreshSessionEmitsSessionChanged(t *testing.T) {
 
 func TestUseHereFromActiveElsewhere(t *testing.T) {
 	m := newReady(t)
-	m.SetState(domain.StateActiveElsewhere, nil)
-	next(t, m)
+	m.Displace()
+	if got := next(t, m).(domain.ConnStateChanged); got.State != domain.StateActiveElsewhere || got.Cause != domain.CauseDisplaced {
+		t.Fatalf("Displace: %+v", got)
+	}
 	if err := m.UseHere(context.Background()); err != nil {
 		t.Fatalf("UseHere: %v", err)
 	}
-	if got := next(t, m).(domain.ConnStateChanged); got.State != domain.StateReady {
-		t.Fatalf("after UseHere: %s", got.State)
+	for _, want := range []domain.ConnState{domain.StateTakingOver, domain.StateReady} {
+		if got := next(t, m).(domain.ConnStateChanged); got.State != want {
+			t.Fatalf("after UseHere: %s, want %s", got.State, want)
+		}
 	}
 }
 

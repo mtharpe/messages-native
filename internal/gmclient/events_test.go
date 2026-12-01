@@ -13,21 +13,6 @@ import (
 	"messages-native/internal/domain"
 )
 
-func TestAlertsMapToActiveElsewhereAndUseHere(t *testing.T) {
-	ph := newPhone()
-	c := readyClient(t, ph)
-	ph.push(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_INACTIVE})
-	awaitEvent(t, c, isState(domain.StateActiveElsewhere))
-	before := ph.setActive.Load()
-	if err := c.UseHere(context.Background()); err != nil {
-		t.Fatalf("UseHere: %v", err)
-	}
-	if ph.setActive.Load() != before+1 {
-		t.Fatal("UseHere must call SetActiveSession")
-	}
-	awaitEvent(t, c, isState(domain.StateReady))
-}
-
 func TestConnectionStateEvents(t *testing.T) {
 	cases := []struct {
 		name      string
