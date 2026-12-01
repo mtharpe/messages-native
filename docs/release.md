@@ -4,6 +4,8 @@ Owner: DevOps · Tickets: #15 (CI), #17 (release) · Status: **draft**, not acti
 Requirements from the user: the CI host is GitHub Actions; **every build runs in GitHub Actions** (no local release builds); installers are downloaded from **GitHub Releases**.
 Security rules followed: `docs/security.md` R-SC-1 to R-SC-4, R-CO-3 (the app contacts nothing else, so neither does the installer).
 
+Before pushing, merging, or publishing a release, complete the [release review checklist](release-review-checklist.md), including its attribution checks.
+
 ## 1. Workflows
 
 | File | Trigger | Does |

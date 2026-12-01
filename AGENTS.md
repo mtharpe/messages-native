@@ -26,3 +26,10 @@ Document the single command that runs this project in the README as soon as it e
 - Explicit names over clever ones. No magic numbers.
 - Never commit a secret. Anything sensitive goes in `.env` and stays out of git.
 - Say what you are about to do in two lines before writing code.
+
+## Release attribution
+
+- Do not add AI, tool, or agent attribution to commits (including merge and squash commits), pull request titles or descriptions, tag annotations, changelogs, or release notes. This includes `Co-Authored-By:` trailers naming AI or agents, `Generated with ...` footers, `Claude-Session:` trailers, and session URLs.
+- Before pushing, merging, or releasing, review the final commit messages and release metadata using [the release review checklist](docs/release-review-checklist.md).
+- Remove prohibited attribution from unpushed work before pushing it. If an already-pushed commit in an open pull request contains prohibited attribution, block the merge and ask the user how to remediate it. Do not rewrite pushed history without the user's explicit decision.
+- `CLAUDE.md` includes this file. Claude Code attribution is disabled for this repository in `.claude/settings.json`.
