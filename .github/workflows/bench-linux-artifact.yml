@@ -1,0 +1,87 @@
+# Build a trusted membench binary for a later, separately approved local-GPU run.
+# This workflow never starts the benchmark or publishes a release.
+name: bench-linux-artifact
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the current main commit and a clean checkout
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$REF" = refs/heads/main || { echo 'workflow must run from main' >&2; exit 1; }
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git rev-parse refs/remotes/origin/main)" = "$EXPECTED_SHA" || {
+            echo 'main moved; dispatch again for its current commit' >&2
+            exit 1
+          }
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Install Linux build dependencies
+        run: scripts/install-linux-build-deps.sh
+      - name: Build and record provenance without running membench
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          artifact_dir="$RUNNER_TEMP/membench-artifact"
+          mkdir -m 700 "$artifact_dir"
+          go build -trimpath -o "$artifact_dir/membench" ./tools/membench
+          test -x "$artifact_dir/membench"
+          digest="$(sha256sum "$artifact_dir/membench" | awk '{print $1}')"
+          metadata="$(go version -m "$artifact_dir/membench")"
+          printf '%s\n' "$metadata" > "$artifact_dir/go-build-metadata.txt"
+          printf '%s\n' "$metadata" | grep -Fq "vcs.revision=$EXPECTED_SHA"
+          printf '%s\n' "$metadata" | grep -Fq 'vcs.modified=false'
+          {
+            printf 'source_sha=%s\n' "$EXPECTED_SHA"
+            printf 'binary_sha256=%s\n' "$digest"
+            printf 'repository=%s\n' "$GITHUB_REPOSITORY"
+            printf 'workflow_run_id=%s\n' "$GITHUB_RUN_ID"
+            printf 'workflow_run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'go_version=%s\n' "$(go version)"
+            printf 'runner=%s\n' "$(uname -a)"
+            printf 'build_flags=go build -trimpath -o membench ./tools/membench\n'
+          } > "$artifact_dir/build-record.txt"
+          (cd "$artifact_dir" && sha256sum membench > SHA256SUMS && sha256sum --check SHA256SUMS)
+          {
+            printf "## Trusted Linux membench artifact\n\n"
+            printf -- "- Source commit: \`%s\`\n" "$EXPECTED_SHA"
+            printf -- "- Workflow run: \`%s\` (attempt \`%s\`)\n" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf -- "- Repository: \`%s\`\n" "$GITHUB_REPOSITORY"
+            printf -- "- Binary SHA-256: \`%s\`\n" "$digest"
+            printf -- "- Go version: \`%s\`\n" "$(go version)"
+            printf -- "- Artifact: \`membench-linux-%s\`\n" "$EXPECTED_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: membench-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/membench-artifact/
+          if-no-files-found: error
+          retention-days: 14

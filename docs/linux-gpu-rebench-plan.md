@@ -35,6 +35,10 @@ The cache is synthetic: 200 conversations × 2,000 messages, encrypted in a thro
 
 The script now has an artifact-only mode, and `scripts/bench-memory-artifact-test.sh` checks that mode without running a benchmark. A future rebench must use a `membench` binary built by an authorized CI/Sprite job from the exact candidate SHA. Do not run `go build` on the desktop. Obtain the binary's SHA-256 from the trusted build record; do not calculate a digest and treat that alone as provenance.
 
+For the `bench-linux-artifact` Actions workflow, use the binary SHA-256 in that workflow run's GitHub Actions **Summary** as the trusted expected digest. First confirm the Summary's source commit and run ID match the run that produced the downloaded artifact. The bundled `build-record.txt` and `SHA256SUMS` help identify the file and detect transfer corruption, but they are downloaded with the binary and are not independent provenance.
+
+After downloading and extracting the Actions artifact, restore the executable bit: `upload-artifact` downloads files with mode `0644`. Set `BENCH_BIN` to the extracted binary, confirm it is a regular non-symlink file, then run `chmod 700 "$BENCH_BIN"` before the artifact preflight. This changes permissions only; it does not change the bytes or SHA-256.
+
 In the clean candidate checkout, set the artifact identity and verify it before any GUI run:
 
 ```sh
@@ -43,7 +47,12 @@ export BENCH_ARTIFACT_ONLY=1
 export BENCH_BIN='/absolute/path/to/prebuilt/membench'
 export BENCH_CANDIDATE_SHA="$candidate_sha"
 export BENCH_BIN_SHA256='<64 lowercase hex from the trusted build record>'
-./scripts/bench-memory.sh --verify-artifact
+if [ -f "$BENCH_BIN" ] && [ ! -L "$BENCH_BIN" ]; then
+  chmod 700 "$BENCH_BIN" && ./scripts/bench-memory.sh --verify-artifact
+else
+  echo 'BENCH_BIN must be a regular, non-symlink file' >&2
+  false
+fi
 ```
 
 The preflight checks that `HEAD` and `refs/heads/main` both equal `BENCH_CANDIDATE_SHA`, the checkout is clean, the binary digest matches, and Go VCS metadata reports the same unmodified revision. It copies the verified binary to a private temporary directory and does not execute it. Do not replace the trusted digest placeholder with an unverified local value.
@@ -79,4 +88,4 @@ No representative remote GPU path is available through the current access. The F
 
 **Local GUI exception request for Personal assistant:** approve one real-GPU measurement on the logged-in Linux desktop only after a trusted prebuilt `membench` binary for the exact candidate SHA is available. Artifact-only mode now avoids source builds when `BENCH_ARTIFACT_ONLY=1`, the required binary and trusted digest are supplied, and `--verify-artifact` passes. The script still builds source by default, so never run the plain default mode on the host. Before any approved run, run `free -m` and stop if `MemAvailable` is below 2,560 MiB; verify the hardware DRI node and renderer; use the explicit 3-run/600-second settings above; save only the specified synthetic artifact; do not alter swap or use live data. Do not use the stale local `bin/membench` (dated 2026-11-29); a matching trusted prebuilt candidate binary and separate user approval are still outstanding.
 
-Static checks performed: fetched the committed `scripts/bench-memory.sh` from `main` at `518fec58788581f3315d32826094fe222da2feb2` (blob SHA `cea079ff2b7894f1ba8458517bd3eb0ffad0177b`), copied it to a temporary path on the authorized `mcp-tharpe-core` Sprite, and ran `bash -n`; it passed. ShellCheck is unavailable on that Sprite. A synthetic three-row TSV fixture returned medians of 900 ms paint, 151,000 kB settled load and 143,000 kB idle; the documented gates passed. Temporary files were removed. These checks ran on an alternate Sprite, not the named `messages-native` Sprite, which the Fly MCP grant still denies; no app benchmark or GPU run was executed. No source build, full test suite, host GPU benchmark, QA Bot, live phone/data run, swap change, workflow change, tag or release was made.
+Static checks performed before the artifact workflow was added: fetched the committed `scripts/bench-memory.sh` from `main` at `518fec58788581f3315d32826094fe222da2feb2` (blob SHA `cea079ff2b7894f1ba8458517bd3eb0ffad0177b`), copied it to a temporary path on the authorized `mcp-tharpe-core` Sprite, and ran `bash -n`; it passed. ShellCheck is unavailable on that Sprite. A synthetic three-row TSV fixture returned medians of 900 ms paint, 151,000 kB settled load and 143,000 kB idle; the documented gates passed. Temporary files were removed. These checks ran on an alternate Sprite, not the named `messages-native` Sprite, which the Fly MCP grant still denies; no app benchmark or GPU run was executed. Those earlier checks made no source build, full test suite, host GPU benchmark, QA Bot, live phone/data run, swap change, workflow change, tag or release.
