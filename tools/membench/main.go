@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"messages-native/internal/app"
 	"messages-native/internal/cache"
 	"messages-native/internal/config"
 	"messages-native/internal/domain"
@@ -152,15 +151,10 @@ func run(dir string, threads, scrolls int) error {
 		return fmt.Errorf("%s is not a membench directory (no %s): refusing to run on it", dir, markerName)
 	}
 	memtrim.Apply() // same memory settings as the app's main
-	ctrl := app.New(app.Deps{
-		NewMessenger: func(s domain.SessionData) domain.Messenger {
-			return fake.New(fake.Options{Paired: s != nil})
-		},
-		Sessions:  &staticSecret{blob: benchSession},
-		CacheKeys: &staticKey{},
-		CacheDir:  dir,
-	})
-	ctrl.Start()
+	ctrl, err := startSyntheticController(dir)
+	if err != nil {
+		return err
+	}
 	defer func() { _ = ctrl.Close() }()
 	var opts []ui.Option
 	if threads > 0 { // hands-free: prints "scenario: done" on stderr when finished
