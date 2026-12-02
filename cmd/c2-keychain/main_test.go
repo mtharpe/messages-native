@@ -48,3 +48,27 @@ func TestCountEntryDistinguishesMissingFromUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func TestHardeningFailurePreventsAllKeychainReads(t *testing.T) {
+	for _, mode := range []string{"check", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			reads := 0
+			lines, failure := runMode(mode, make([]byte, 32),
+				func() error { return errors.New("injected hardening failure with private detail") },
+				func(string, string) (string, error) { reads++; return "secret", nil })
+			if reads != 0 || len(lines) != 0 || failure != "process hardening unavailable (stop)" {
+				t.Fatalf("reads=%d lines=%v failure=%q", reads, lines, failure)
+			}
+		})
+	}
+}
+
+func TestAccountsModeDoesNotHardenOrReadKeychain(t *testing.T) {
+	applyCalls, reads := 0, 0
+	lines, failure := runMode("accounts", make([]byte, 32),
+		func() error { applyCalls++; return errors.New("must not run") },
+		func(string, string) (string, error) { reads++; return "secret", nil })
+	if applyCalls != 0 || reads != 0 || failure != "" || len(lines) != 4 {
+		t.Fatalf("apply=%d reads=%d lines=%v failure=%q", applyCalls, reads, lines, failure)
+	}
+}

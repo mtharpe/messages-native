@@ -11,6 +11,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"messages-native/internal/config"
+	"messages-native/internal/harden"
 	"messages-native/internal/machineid"
 )
 
@@ -27,28 +28,42 @@ func main() {
 		os.Exit(1)
 	}
 	defer clear(binding)
-	accounts := keychainAccounts(binding)
-	if os.Args[1] == "accounts" {
-		for _, account := range accounts {
-			fmt.Println(account)
-		}
-		return
+	lines, failure := runMode(os.Args[1], binding, harden.Apply, keyring.Get)
+	for _, line := range lines {
+		fmt.Println(line)
 	}
-	labels := []string{"bound session", "bound cache-key", "legacy session", "legacy cache-key"}
-	nonempty := false
-	for i, account := range accounts {
-		bytes, err := countEntry(keyring.Get, account)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "keychain lookup unavailable (stop)")
-			os.Exit(1)
-		}
-		fmt.Printf("keychain entry '%s': %d bytes\n", labels[i], bytes)
-		nonempty = nonempty || bytes != 0
-	}
-	if os.Args[1] == "empty" && nonempty {
-		fmt.Fprintln(os.Stderr, "keychain entries remain (stop)")
+	if failure != "" {
+		fmt.Fprintln(os.Stderr, failure)
 		os.Exit(1)
 	}
+}
+
+// runMode makes the secret-reading boundary explicit and injectable in tests.
+// The accounts mode only derives names; it never opens the keychain.
+func runMode(mode string, binding []byte, applyHardening func() error,
+	get func(string, string) (string, error)) ([]string, string) {
+	accounts := keychainAccounts(binding)
+	if mode == "accounts" {
+		return accounts, ""
+	}
+	if applyHardening() != nil {
+		return nil, "process hardening unavailable (stop)"
+	}
+	labels := []string{"bound session", "bound cache-key", "legacy session", "legacy cache-key"}
+	lines := make([]string, 0, len(accounts))
+	nonempty := false
+	for i, account := range accounts {
+		bytes, err := countEntry(get, account)
+		if err != nil {
+			return nil, "keychain lookup unavailable (stop)"
+		}
+		lines = append(lines, fmt.Sprintf("keychain entry '%s': %d bytes", labels[i], bytes))
+		nonempty = nonempty || bytes != 0
+	}
+	if mode == "empty" && nonempty {
+		return lines, "keychain entries remain (stop)"
+	}
+	return lines, ""
 }
 
 func keychainAccounts(binding []byte) []string {
