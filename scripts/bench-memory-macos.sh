@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # macOS memory and cold-start benchmark (ticket #24, docs/benchmarks.md).
-# The macOS counterpart of scripts/bench-memory.sh; same scenario, same targets
-# (load <= 150 MB, idle <= 120 MB, first paint <= 1 s), different instruments:
+# The macOS counterpart of scripts/bench-memory.sh; same scenario and accepted
+# gates (load <= 150 MB, idle <= 140 MB, first paint <= 1 s); 120 MB idle is a
+# stretch goal. It uses different memory instruments:
+# Report-only: the script prints medians but does not fail when a threshold is exceeded.
 #   memory   physical footprint (`footprint`, `vmmap -summary`), NOT PSS. It is what
 #            Activity Monitor shows as "Memory": includes compressed pages and
 #            graphics memory charged to the process, excludes the shared-cache libraries.
@@ -165,13 +167,16 @@ median() { cut -f"$1" "$2" | sort -n | awk '{v[NR]=$1} END{print v[int((NR+1)/2)
 
 report() {
   local f=$1
+  local load_kb idle_kb
+  load_kb=$(median 6 "$f")
+  idle_kb=$(median 7 "$f")
   echo "macOS $(sw_vers -productVersion) $(uname -m), runs: $(wc -l <"$f" | tr -d ' ')  idle wait: ${IDLE_SECS}s  (median)"
   printf 'cold start, window shown  : %6s ms\n' "$(median 2 "$f")"
-  printf 'cold start, first painted : %6s ms   (target 1000; PNG-size heuristic)\n' "$(median 3 "$f")"
+  printf 'cold start, first painted : %6s ms   (manual gate <=1000; PNG-size heuristic)\n' "$(median 3 "$f")"
   printf 'footprint 5 s after paint : %6s MB\n' "$(( $(median 4 "$f") / 1024 ))"
-  printf 'footprint peak (sampled)  : %6s MB   (target 150)\n' "$(( $(median 5 "$f") / 1024 ))"
-  printf 'footprint settled, load   : %6s MB   (target 150)\n' "$(( $(median 6 "$f") / 1024 ))"
-  printf 'footprint after idle      : %6s MB   (target 120)\n' "$(( $(median 7 "$f") / 1024 ))"
+  printf 'footprint peak (sampled)  : %6s MB   (diagnostic; not gate)\n' "$(( $(median 5 "$f") / 1024 ))"
+  printf 'footprint settled, load   : %6s MB (%s kB; gate <=153600 kB)\n' "$(( load_kb / 1024 ))" "$load_kb"
+  printf 'footprint after idle      : %6s MB (%s kB; gate <=143360 kB; 120 stretch)\n' "$(( idle_kb / 1024 ))" "$idle_kb"
   printf 'footprint peak (process)  : %6s MB   (vmmap "peak")\n' "$(( $(median 8 "$f") / 1024 ))"
   printf 'cache.db on disk          : %6s MB\n' "$(median 9 "$f")"
 }

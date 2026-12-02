@@ -1,5 +1,5 @@
 # Manual macOS memory and cold-start benchmark (ticket #24, docs/benchmarks.md).
-# DRAFT written by QA for the release-engineer, who owns workflow files: review, then commit.
+# Manual macOS memory and cold-start benchmark, maintained with QA's protocol.
 # Run it from the Actions tab (workflow_dispatch). It never runs on push or pull request.
 # Every `uses:` is pinned to a full commit SHA; the comment names the tag it came from.
 name: bench-macos
@@ -12,7 +12,7 @@ on:
         default: "3"
       idle_seconds:
         description: Idle wait before the last sample
-        default: "300"
+        default: "600"
 
 permissions: {}
 

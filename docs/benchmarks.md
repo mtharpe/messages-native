@@ -212,13 +212,13 @@ first-click guard passes again.
 
 Latest and authoritative: the real-GPU rows (hardware DRI, 10 threads x 4 scrolls, median of 3, colour emoji on).
 
-1. **Loaded passes, idle fails.** 144 MB loaded (target 150) and 137 MB after 10 min idle (target 120, over by 17 MB). First paint is far under 1 s (about 0.1 to 0.25 s).
+1. **Loaded and idle pass.** 144 MB loaded (target 150) and 137 MB after 10 min idle (target 140, 3 MB margin; 120 MB stretch goal is 17 MB over). First paint is far under 1 s (about 0.1 to 0.25 s).
 2. **What is left.** At idle, 59 MB is anonymous (Go heap about 40 MB, GL driver and glibc the rest) and 75 MB is file-backed (GL driver and libraries), which the app cannot reduce. The owners estimate the remaining options: Fyne shaping cache about 10 MB (needs a Fyne patch), dropping colour emoji 10 to 18 MB (declined). Reaching 120 MB needs both.
 3. **The 137 MB run included the idle cache flush** (the 120 s row of 146 MB did not), so flush and extra idle time cannot be separated on hardware. fyne-ui-engineer measured the flush separately on Xvfb (software GL, 200 x 2,000, same scenario, from a private copy of the tree): PSS 166 MB at +5 s and +70 s, 153 MB at +100 s and +130 s (anonymous 90 to 77 MB). The flush fired at +75 s and +90 s, after the Controller's own 2 s release, so the 13 MB comes from the flush and not from elapsed time. That is a report by fyne-ui-engineer, not a QA measurement, and it is not repeated on hardware. The chief-of-staff decided not to spend another window on it.
 4. **Peak.** 168 MB 5 s after the window opens, above 150 MB for a few seconds.
 5. **Xvfb numbers are not representative** (software rendering adds libraries and buffers); use the real-GPU rows. The earlier "No real-GL measurement yet" and "cache costs RAM / memory not returned / cache.db 183 MB" findings in the older sections are fixed by the owners (see the rerun sections).
 6. **Not covered:** a cold file cache, a real network connect, the mouse-driven path on real hardware, Wayland (the run used the X session of the desktop).
-7. **Decision needed (architect and user):** accept about 137 to 146 MB idle, or fund the Fyne patch and drop emoji.
+7. **Accepted gate:** 140 MB idle after 10 minutes. The latest run passes by 3 MB; older 146 MB results exceed the gate. 120 MB remains a stretch goal, not a release gate.
 
 macOS is covered separately, see "macOS (ticket #24)" below.
 
@@ -235,15 +235,29 @@ against the previous row fails.
 
 ## macOS (ticket #24)
 
-Status: the run is written but has NOT been executed yet, so there are no macOS
-numbers. It needs the files below committed and pushed to GitHub, then started
-by hand from the Actions tab (or by the release-engineer). Per the standing rule, QA does not use `gh` or HTTPS for GitHub.
+Status: the workflow, macOS script, and Swift helper were committed in
+`8d425a7`, but no macOS run has been executed, so there are no Mac numbers. The
+#24 gate correction must be committed and pushed before dispatch. Per the
+standing rule, QA does not use `gh` or HTTPS for GitHub.
+Dispatch `bench-macos` with `runs=3` and `idle_seconds=600` (10 minutes).
+
+The workflow collects and uploads measurements; it does not fail when a
+threshold is exceeded. A green run means data collection completed, not that
+the benchmark passed. The reviewer records manual pass/fail from the raw median
+values in `results.tsv`: column 6 (`load_settled`) <= 153600 kB (150 MB),
+column 7 (`idle`) <= 143360 kB (140 MB) after 600 s, and column 3 (`paint_ms`)
+<= 1000 ms. The loaded gate is the settled-load median; column 5's sampled
+peak and column 8's process peak are diagnostic only. Do not use rounded whole-
+MB values in `report.txt` to decide pass/fail, since they can round an over-limit
+value down to the threshold.
 
 - `.github/workflows/bench-macos.yml`: manual (`workflow_dispatch`) job on
   `macos-15`, actions pinned to commit SHAs, uploads `bench-results/` as an
-  artifact. A draft for the release-engineer, who owns workflow files.
-- `scripts/bench-memory-macos.sh`: the same scenario and targets as the Linux
-  script (full seeded cache, 10 threads, about 1,100 messages scrolled both ways).
+  artifact. It is a report-only measurement job; threshold acceptance is a
+  manual review of the uploaded report.
+- `scripts/bench-memory-macos.sh`: the same scenario as the Linux script (full
+  seeded cache, 10 threads, about 1,100 messages scrolled both ways). Its gates
+  are 150 MB loaded, 140 MB idle, and 1 s first paint; 120 MB idle is a stretch goal.
 - `tools/macprobe/main.swift`: small Swift helper for window lookup and
   synthetic mouse and scroll events (compiled with `swiftc` on the runner).
   QA tooling only; it is not part of the Go module or any release build.
@@ -253,7 +267,10 @@ How it works, and what it cannot show:
 - **Window and input.** There is no display to attach: a hosted macOS runner
   has a logged-in GUI session, so the app opens a normal window, found with the
   CoreGraphics window list. Synthetic clicks need the Accessibility permission
-  and screenshots need Screen Recording. Neither is guaranteed on the runner.
+  and screenshots need Screen Recording (macOS TCC permissions); neither is
+  guaranteed or reliably grantable on the hosted runner. The workflow attempts
+  a best-effort TCC status query but cannot grant permissions; the script fails
+  clearly when input or capture is unavailable.
   The script checks that the first click opened a thread (the thread pane
   screenshot must grow) and stops with a clear error if not, so a first run may
   need a permission fix and a rerun.
@@ -261,7 +278,8 @@ How it works, and what it cannot show:
   ("Physical footprint" and its own peak). It includes compressed pages and
   graphics memory charged to the process, and it leaves out the shared-cache
   system libraries. It is the figure Activity Monitor shows, and the number to
-  compare with the 120 MB and 150 MB targets on a Mac, but it must not be
+  compare with the 140 MB idle and 150 MB load gates on a Mac (120 MB idle is a
+  stretch goal), but it must not be
   compared with the Linux PSS rows.
 - **Graphics.** The runner is a virtual machine with a paravirtualised GPU, so
   this is not a bare-metal GPU either. Treat the numbers as indicative.

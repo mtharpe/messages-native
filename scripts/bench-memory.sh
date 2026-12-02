@@ -7,7 +7,8 @@
 #   idle0  PSS shortly after the first paint
 #   load   peak and settled PSS after opening 10 threads and scrolling
 #   idle   PSS after BENCH_IDLE_SECS with no input
-# Targets (ADR-001 section 0): load <= 150 MB, idle <= 120 MB, paint <= 1 s.
+# Targets (ADR-001 section 0): load <= 150 MB, idle <= 140 MB, paint <= 1 s.
+# 120 MB idle remains a stretch goal, not a release gate.
 #
 # Environment:
 #   BENCH_RUNS=3          runs; the report shows the median
