@@ -18,6 +18,11 @@
 #   BENCH_SCROLL=4000     wheel clicks (up, then down); about 0.28 messages per click, so ~1,100 messages
 #   BENCH_OUT=bench-results   result directory (gitignored)
 #   BENCH_CONVS=200 BENCH_MESSAGES=2000   cache size; use 3 and 50 for the UI/GL floor
+#   BENCH_ARTIFACT_ONLY=1  use BENCH_BIN without running go build (direct script invocation only)
+#   BENCH_BIN=/absolute/path/to/membench  prebuilt binary; required in artifact mode
+#   BENCH_CANDIDATE_SHA=<full main SHA>  clean candidate checkout and binary revision
+#   BENCH_BIN_SHA256=<64 lowercase hex>  digest recorded by the trusted artifact build
+#   --verify-artifact  validate the artifact without starting a benchmark
 #
 # Needs: xdotool, ImageMagick (import), and xvfb-run for BENCH_DISPLAY=xvfb.
 # Linux only: macOS uses scripts/bench-memory-macos.md (manual, footprint).
@@ -35,6 +40,7 @@ CONVS=${BENCH_CONVS:-200}        # seeded conversations (baseline: 3)
 MESSAGES=${BENCH_MESSAGES:-2000} # seeded messages per conversation (baseline: 50)
 BIN=${BENCH_BIN:-bin/membench}
 LDFLAGS=${BENCH_LDFLAGS:-}      # e.g. the list-photos build of #21 (Makefile)
+ARTIFACT_ONLY=${BENCH_ARTIFACT_ONLY:-0}
 
 # Layout of the 960x640 window (internal/config WindowWidth/Height) in pixels.
 LIST_X=150          # inside the conversation list
@@ -51,15 +57,54 @@ PAINT_TIMEOUT_MS=20000
 
 CUR_PID=""
 CUR_DIR=""
+ARTIFACT_DIR=""
 cleanup() {
   [ -n "$CUR_PID" ] && kill "$CUR_PID" 2>/dev/null
   [ -n "$CUR_DIR" ] && rm -rf "$CUR_DIR"
   CUR_PID=""; CUR_DIR=""
 }
-trap cleanup EXIT
+cleanup_artifact() {
+  [ -n "$ARTIFACT_DIR" ] && rm -rf -- "$ARTIFACT_DIR"
+  ARTIFACT_DIR=""
+}
+cleanup_all() { cleanup; cleanup_artifact; }
+trap cleanup_all EXIT
 trap 'exit 130' INT TERM
 
 need() { command -v "$1" >/dev/null || { echo "bench-memory: missing tool: $1" >&2; exit 2; }; }
+
+artifact_fail() { echo "bench-memory: artifact validation failed: $1" >&2; exit 2; }
+
+# verify_artifact reads a prebuilt binary and its Go VCS build metadata. It
+# never builds source or runs the binary. The SHA-256 must come from the trusted
+# artifact build record, not be calculated from a stale local binary here.
+verify_artifact() {
+  local candidate=${BENCH_CANDIDATE_SHA:-} expected=${BENCH_BIN_SHA256:-}
+  [ -n "${BENCH_BIN:-}" ] && [ -n "$candidate" ] && [ -n "$expected" ] || artifact_fail 'BENCH_BIN, BENCH_CANDIDATE_SHA and BENCH_BIN_SHA256 are required'
+  [[ $candidate =~ ^[0-9a-f]{40}$ ]] || artifact_fail 'candidate SHA must be a full lowercase commit SHA'
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] || artifact_fail 'binary SHA-256 must be 64 lowercase hex characters'
+  [[ $BIN = /* ]] && [ -f "$BIN" ] && [ -x "$BIN" ] && [ ! -L "$BIN" ] || artifact_fail 'BENCH_BIN must be an executable, non-symlink absolute file'
+  need git; need sha256sum; need go
+  local head main_sha status digest metadata revision modified
+  head=$(git rev-parse --verify HEAD 2>/dev/null) || artifact_fail 'cannot read candidate HEAD'
+  main_sha=$(git rev-parse --verify refs/heads/main 2>/dev/null) || artifact_fail 'cannot read candidate main'
+  [ "$head" = "$candidate" ] && [ "$main_sha" = "$candidate" ] || artifact_fail 'candidate SHA does not match main checkout'
+  status=$(git status --porcelain --untracked-files=all 2>/dev/null) || artifact_fail 'cannot inspect candidate checkout'
+  [ -z "$status" ] || artifact_fail 'candidate checkout is not clean'
+  ARTIFACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/membench-artifact-XXXXXX" 2>/dev/null) || artifact_fail 'cannot create private artifact directory'
+  chmod 700 "$ARTIFACT_DIR" 2>/dev/null || artifact_fail 'cannot secure private artifact directory'
+  cp -- "$BIN" "$ARTIFACT_DIR/membench" 2>/dev/null || artifact_fail 'cannot copy BENCH_BIN privately'
+  BIN="$ARTIFACT_DIR/membench"
+  chmod 700 "$BIN" 2>/dev/null || artifact_fail 'cannot secure private artifact copy'
+  [ -f "$BIN" ] && [ -x "$BIN" ] && [ ! -L "$BIN" ] || artifact_fail 'private artifact copy is not a regular executable'
+  digest=$(sha256sum -- "$BIN") || artifact_fail 'cannot hash BENCH_BIN'
+  [ "${digest%% *}" = "$expected" ] || artifact_fail 'binary SHA-256 mismatch'
+  metadata=$(go version -m "$BIN" 2>/dev/null) || artifact_fail 'cannot read binary Go build metadata'
+  revision=$(awk '$1=="build" && $2 ~ /^vcs.revision=/ {sub(/^vcs.revision=/,"",$2); print $2}' <<<"$metadata")
+  modified=$(awk '$1=="build" && $2 ~ /^vcs.modified=/ {sub(/^vcs.modified=/,"",$2); print $2}' <<<"$metadata")
+  [ "$revision" = "$candidate" ] && [ "$modified" = false ] || artifact_fail 'binary VCS revision is missing, modified or mismatched'
+  echo "bench-memory: artifact verified for $candidate"
+}
 
 now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
 
@@ -174,12 +219,24 @@ report() {
 }
 
 main() {
+  if [ "${1:-}" = --verify-artifact ]; then
+    [ "$#" -eq 1 ] && [ "$ARTIFACT_ONLY" = 1 ] || artifact_fail '--verify-artifact requires BENCH_ARTIFACT_ONLY=1'
+    verify_artifact
+    return
+  fi
+  [ "$#" -eq 0 ] || { echo 'bench-memory: unexpected argument' >&2; exit 2; }
+  [ "$ARTIFACT_ONLY" = 0 ] || [ "$ARTIFACT_ONLY" = 1 ] || artifact_fail 'BENCH_ARTIFACT_ONLY must be 0 or 1'
+  if [ "$ARTIFACT_ONLY" = 1 ]; then verify_artifact; fi
   need xdotool; need import
   mkdir -p "$OUT"
-  go build -ldflags "$LDFLAGS" -o "$BIN" ./tools/membench
+  if [ "$ARTIFACT_ONLY" = 0 ]; then
+    go build -ldflags "$LDFLAGS" -o "$BIN" ./tools/membench
+  fi
   if [ "$MODE" = xvfb ]; then
     need xvfb-run
     if [ -z "${BENCH_INNER:-}" ]; then
+      # The child repeats verification and makes its own private copy.
+      if [ "$ARTIFACT_ONLY" = 1 ]; then cleanup_artifact; fi
       BENCH_INNER=1 LIBGL_ALWAYS_SOFTWARE=1 exec xvfb-run -a -s "-screen 0 1280x800x24" "$SELF"
     fi
   fi
