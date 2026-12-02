@@ -24,7 +24,10 @@ func TestStatusText(t *testing.T) {
 		{view.Status{State: domain.StateError, Cause: domain.CauseServer}, statusError},
 		{view.Status{State: domain.StateReady, Cause: domain.CauseNetwork}, statusConnected},
 		{view.Status{State: domain.StatePhoneOffline}, statusPhoneOffline},
-		{view.Status{State: domain.StateActiveElsewhere}, statusActiveElsewhere},
+		{view.Status{State: domain.StateActiveElsewhere, Cause: domain.CauseStartedPaused}, view.PausedText},
+		{view.Status{State: domain.StateActiveElsewhere, Cause: domain.CauseDisplaced}, view.PausedText},
+		{view.Status{State: domain.StateActiveElsewhere, Cause: domain.CauseTakeOverFailed}, view.PausedText},
+		{view.Status{State: domain.StateTakingOver}, "Taking over…"},
 		{view.Status{State: domain.StateError}, statusError},
 		{view.Status{State: domain.StateUnpaired}, statusUnpaired},
 	}
@@ -44,11 +47,56 @@ func TestUseHere(t *testing.T) {
 	}
 	h.backend.SetState(domain.StateActiveElsewhere)
 	h.waitFor("Use here", func() bool { return !bar.useHere.Hidden })
-	if bar.label.Text != statusActiveElsewhere {
+	if bar.label.Text != view.PausedText {
 		t.Fatalf("label = %q", bar.label.Text)
 	}
 	test.Tap(bar.useHere)
 	h.waitFor("Ready again", func() bool { return bar.label.Text == statusConnected && bar.useHere.Hidden })
+}
+
+func TestSavedSessionLaunchOffersUseHere(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true, StartPaused: true})
+	h.queue.drain()
+	if h.shell.main == nil || h.shell.status.useHere.Hidden ||
+		h.shell.status.label.Text != view.PausedText ||
+		!containsText(visibleTexts(h.window), view.PausedText) {
+		t.Fatal("saved session must visibly start paused with Use here")
+	}
+	if connects, claims := h.backend.SessionClaims(); connects != 0 || claims != 0 {
+		t.Fatalf("saved session connected before Use here: connects=%d claims=%d", connects, claims)
+	}
+	test.Tap(h.shell.status.useHere)
+	h.waitFor("UseHere called", func() bool {
+		connects, claims := h.backend.SessionClaims()
+		return connects == 1 && claims == 1 && h.backend.Status().State == domain.StateReady
+	})
+}
+
+func TestTakingOverAndFailureNotice(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true, StartPaused: true})
+	h.queue.drain()
+	h.backend.SetState(domain.StateTakingOver)
+	h.waitFor("take-over activity", func() bool {
+		return h.shell.status.label.Text == statusTakingOver &&
+			!h.shell.status.activity.Hidden && h.shell.status.useHere.Hidden
+	})
+	h.backend.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseTakeOverFailed)
+	h.waitFor("take-over failure", func() bool {
+		return h.shell.status.activity.Hidden && !h.shell.status.useHere.Hidden &&
+			containsText(visibleTexts(h.window), view.TakeOverFailedText)
+	})
+}
+
+func TestUseHereFailureReturnsToPaused(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true, StartPaused: true})
+	h.queue.drain()
+	h.backend.FailNextTakeOver()
+	test.Tap(h.shell.status.useHere)
+	h.waitFor("take-over failure", func() bool {
+		st := h.backend.Status()
+		return st.State == domain.StateActiveElsewhere && st.Cause == domain.CauseTakeOverFailed &&
+			!h.shell.status.useHere.Hidden && containsText(visibleTexts(h.window), view.TakeOverFailedText)
+	})
 }
 
 func TestBanners(t *testing.T) {

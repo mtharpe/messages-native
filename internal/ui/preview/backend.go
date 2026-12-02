@@ -24,6 +24,8 @@ const queryTimeout = 5 * time.Second
 type Options struct {
 	// Paired starts with a session, as if restored from the keychain.
 	Paired bool
+	// StartPaused simulates a saved session at launch: no automatic Connect.
+	StartPaused bool
 	// HistoryPerConv adds that many synthetic older messages to each thread,
 	// to exercise paging and the virtualised list.
 	HistoryPerConv int
@@ -105,7 +107,10 @@ func New(opts Options) *Backend {
 	}
 	b.wg.Add(1)
 	go b.drainEvents()
-	if opts.Paired {
+	if opts.Paired && opts.StartPaused {
+		b.status.State = domain.StateActiveElsewhere
+		b.status.Cause = domain.CauseStartedPaused
+	} else if opts.Paired {
 		b.status.State = domain.StateConnecting
 		b.goConnect()
 	}

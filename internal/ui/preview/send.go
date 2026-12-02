@@ -2,18 +2,20 @@ package preview
 
 import (
 	"context"
+	"strings"
 
 	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
 )
 
-// Send implements view.Backend: Sending when Ready, Queued otherwise.
-func (b *Backend) Send(convID, text string) {
+// Send implements view.Backend: true when accepted in the preview outbox.
+func (b *Backend) Send(convID, text string) bool {
 	tmpID := domain.NewTmpID()
 	b.mu.Lock()
-	if !b.status.Paired {
+	if convID == "" || strings.TrimSpace(text) == "" || !b.status.Paired ||
+		b.status.State == domain.StateActiveElsewhere || b.status.State == domain.StateTakingOver {
 		b.mu.Unlock()
-		return
+		return false
 	}
 	ready := b.status.State == domain.StateReady
 	status := domain.StatusQueued
@@ -29,6 +31,7 @@ func (b *Backend) Send(convID, text string) {
 	if ready {
 		b.goRun(func(ctx context.Context) { b.sendOne(ctx, convID, tmpID, text) })
 	}
+	return true
 }
 
 // Resend implements view.Backend.

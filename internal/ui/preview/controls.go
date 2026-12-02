@@ -8,6 +8,17 @@ import (
 // SetState forces a connection state (preview menu, tests).
 func (b *Backend) SetState(state domain.ConnState) { b.fake.SetState(state, nil) }
 
+// SetStateWithCause forces a connection state and its reason in the preview.
+func (b *Backend) SetStateWithCause(state domain.ConnState, cause domain.ConnCause) {
+	b.fake.SetStateWithCause(state, cause, nil)
+}
+
+// FailNextTakeOver makes the next UseHere end paused with CauseTakeOverFailed.
+func (b *Backend) FailNextTakeOver() { b.fake.FailNextTakeOver() }
+
+// SessionClaims exposes the fake's connect/claim counts for preview tests.
+func (b *Backend) SessionClaims() (connects, claims int) { return b.fake.SessionClaims() }
+
 // UnconfirmNextSend makes the next send end Unconfirmed (outcome unknown).
 func (b *Backend) UnconfirmNextSend() {
 	b.mu.Lock()

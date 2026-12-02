@@ -23,6 +23,7 @@ const previewConvID = "conv-1"
 
 func main() {
 	paired := flag.Bool("paired", false, "start with a session (skip the pairing screen)")
+	startPaused := flag.Bool("start-paused", false, "start a paired session paused, as on relaunch")
 	history := flag.Int("history", 0, "synthetic older messages per thread, to test paging")
 	pairingDelay := flag.Duration("pairing-delay", 4*time.Second, "how long the fake emoji waits before pairing succeeds")
 	incoming := flag.Duration("incoming", 0, "deliver a fake message at this interval (0: off)")
@@ -38,6 +39,7 @@ func main() {
 
 	backend := preview.New(preview.Options{
 		Paired:             *paired,
+		StartPaused:        *startPaused,
 		HistoryPerConv:     *history,
 		PairingDelay:       *pairingDelay,
 		IncomingEvery:      *incoming,
@@ -66,6 +68,11 @@ func previewMenu(b *preview.Backend) *fyne.Menu {
 		state("State: Reconnecting", domain.StateReconnecting),
 		state("State: Phone offline", domain.StatePhoneOffline),
 		state("State: Active elsewhere", domain.StateActiveElsewhere),
+		fyne.NewMenuItem("State: Paused (started)", func() { b.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseStartedPaused) }),
+		fyne.NewMenuItem("State: Paused (displaced)", func() { b.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseDisplaced) }),
+		state("State: Taking over", domain.StateTakingOver),
+		fyne.NewMenuItem("State: Paused (take-over failed)", func() { b.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseTakeOverFailed) }),
+		fyne.NewMenuItem("Next take-over: fail", b.FailNextTakeOver),
 		state("State: Error", domain.StateError),
 		state("State: Unpaired (wipe)", domain.StateUnpaired),
 		fyne.NewMenuItemSeparator(),

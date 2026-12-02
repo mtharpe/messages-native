@@ -79,10 +79,11 @@ type Backend interface {
 	// LoadNewer is the reverse of LoadOlder, used when HasNewer is true.
 	LoadNewer(convID string)
 
-	// Send sends text, or queues it in the outbox when not Ready. The
-	// optimistic message appears in the window at once with status Sending
-	// or Queued.
-	Send(convID, text string)
+	// Send synchronously accepts text into the outbox when paired and active.
+	// It returns false without changing the outbox when input is invalid,
+	// the app is paused/unpaired/closing, or the enqueue fails. The caller
+	// clears its draft only on true. Network delivery remains asynchronous.
+	Send(convID, text string) bool
 	// SetPinned pins or unpins on this computer only (a local override kept
 	// sealed in the cache); asking for the phone's own state drops the
 	// override. A list change follows as ConversationsChanged.

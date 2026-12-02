@@ -114,6 +114,12 @@ func newRealHarness(t *testing.T) *realHarness {
 
 // launchReal starts a Controller and a window over env, as one app launch.
 func launchReal(t *testing.T, env realEnv) *realHarness {
+	return launchRealWithTakeOver(t, env, true)
+}
+
+// launchRealWithTakeOver can leave a restored session paused so tests see the
+// same first frame as a real relaunch before the user chooses Use here.
+func launchRealWithTakeOver(t *testing.T, env realEnv, takeOver bool) *realHarness {
 	t.Helper()
 	newThemedApp(t)
 	rh := &realHarness{secrets: env.secrets, key: env.key, cacheDir: env.cacheDir}
@@ -132,7 +138,7 @@ func launchReal(t *testing.T, env realEnv) *realHarness {
 	})
 	rh.ctrl.Start()
 	t.Cleanup(func() { _ = rh.ctrl.Close() })
-	if st := rh.ctrl.Status(); st.Paired && st.State == domain.StateActiveElsewhere {
+	if st := rh.ctrl.Status(); takeOver && st.Paired && st.State == domain.StateActiveElsewhere {
 		rh.ctrl.UseHere() // a relaunch starts paused (ADR §15.3); these tests act on this machine
 	}
 	q := newUIQueue()
@@ -143,6 +149,36 @@ func launchReal(t *testing.T, env realEnv) *realHarness {
 	t.Cleanup(s.close)
 	rh.harness = &harness{t: t, queue: q, shell: s, window: w}
 	return rh
+}
+
+func TestRealSavedSessionLaunchOffersUseHere(t *testing.T) {
+	env := realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir()}
+	first := launchReal(t, env)
+	first.queue.drain()
+	pairByPaste(t, first.shell.pairing)
+	first.waitFor("saved session", first.secrets.saved)
+	if err := first.ctrl.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := launchRealWithTakeOver(t, env, false)
+	second.queue.drain()
+	if st := second.ctrl.Status(); !st.Paired || st.State != domain.StateActiveElsewhere ||
+		st.Cause != domain.CauseStartedPaused {
+		t.Fatalf("relaunch status = %+v", st)
+	}
+	if second.shell.status.useHere.Hidden || second.shell.status.label.Text != view.PausedText ||
+		!containsText(visibleTexts(second.window), view.PausedText) {
+		t.Fatal("relaunch did not visibly offer Use here")
+	}
+	if connects, claims := second.messenger.Load().SessionClaims(); connects != 0 || claims != 0 {
+		t.Fatalf("relaunch silently connected: connects=%d claims=%d", connects, claims)
+	}
+	test.Tap(second.shell.status.useHere)
+	second.waitFor("ready after Use here", func() bool {
+		connects, claims := second.messenger.Load().SessionClaims()
+		return connects == 1 && claims == 1 && second.ctrl.Status().State == domain.StateReady
+	})
 }
 
 // openConv selects a conversation by ID and waits for its messages.

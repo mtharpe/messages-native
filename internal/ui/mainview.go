@@ -103,4 +103,4 @@ func (v *mainView) threadChanged(convID string) {
 	}
 }
 
-func (v *mainView) setPaired(paired bool) { v.composer.setPaired(paired) }
+func (v *mainView) setStatus(st view.Status) { v.composer.setStatus(st) }

@@ -6,8 +6,93 @@ import (
 	"strings"
 	"testing"
 
+	"messages-native/internal/cache"
 	"messages-native/internal/domain"
 )
+
+func TestSendReturnsFalseAfterPauseAndKeepsOutboxEmpty(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	_ = c.Status() // the UI read Ready before displacement
+	c.onConnState(domain.ConnStateChanged{State: domain.StateActiveElsewhere, Cause: domain.CauseDisplaced})
+	if c.Send("conv-1", "draft") {
+		t.Fatal("Send accepted after displacement")
+	}
+	items, err := c.cache().Outbox()
+	must(t, err)
+	if len(items) != 0 {
+		t.Fatalf("paused Send queued %d items", len(items))
+	}
+}
+
+func TestSendReturnsTrueOnlyAfterOutboxAccepts(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	h.spy.SetStateWithCause(domain.StateError, domain.CauseNetwork, nil)
+	eventually(t, "offline", func() bool { return c.Status().State == domain.StateError })
+	if !c.Send("conv-1", "draft") {
+		t.Fatal("offline Send was not accepted")
+	}
+	items, err := c.cache().Outbox()
+	must(t, err)
+	if len(items) != 1 || items[0].Text != "draft" {
+		t.Fatalf("Send returned true before enqueue: %+v", items)
+	}
+	if c.PendingOutbox() != 1 {
+		t.Fatal("accepted Send was not counted")
+	}
+}
+
+func TestSendReturnsFalseWhenOutboxWriteFails(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	c.swapStore(cache.NewMemory())
+	must(t, c.cache().Close())
+	if c.Send("conv-1", "draft") {
+		t.Fatal("Send accepted a failed outbox write")
+	}
+	if c.PendingOutbox() != 0 {
+		t.Fatal("failed Send was counted")
+	}
+}
+
+func TestSendAcceptsBeforeQueuedPauseWithoutLosingOutboxItem(t *testing.T) {
+	h := newHarness(t)
+	c := h.start()
+	h.pair()
+	h.spy.SetStateWithCause(domain.StateError, domain.CauseNetwork, nil)
+	eventually(t, "offline", func() bool { return c.Status().State == domain.StateError })
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	c.beforeSendEnqueueLocked = func() {
+		close(entered)
+		<-release
+	}
+	accepted := make(chan bool, 1)
+	go func() { accepted <- c.Send("conv-1", "draft") }()
+	<-entered
+	pauseStarted := make(chan struct{})
+	paused := make(chan struct{})
+	go func() {
+		close(pauseStarted)
+		c.onConnState(domain.ConnStateChanged{State: domain.StateActiveElsewhere, Cause: domain.CauseDisplaced})
+		close(paused)
+	}()
+	<-pauseStarted
+	close(release)
+	if !<-accepted {
+		t.Fatal("Send lost acceptance while pause waited for the lock")
+	}
+	<-paused
+	items, err := c.cache().Outbox()
+	must(t, err)
+	if len(items) != 1 || items[0].Text != "draft" || c.PendingOutbox() != 1 {
+		t.Fatalf("accepted draft was not queued across pause: %+v", items)
+	}
+}
 
 func lastMessage(c *Controller, convID string) (domain.Message, bool) {
 	msgs := c.Thread(convID).Messages

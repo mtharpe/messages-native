@@ -9,6 +9,7 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 
+	"messages-native/internal/app/view"
 	"messages-native/internal/domain"
 	"messages-native/internal/ui/preview"
 )
@@ -129,13 +130,104 @@ func TestComposerDisabledWhenUnpaired(t *testing.T) {
 	t.Cleanup(func() { _ = b.Close() })
 	c := newComposer(b)
 	c.setConversation("conv-1")
-	c.setPaired(false)
+	c.setStatus(view.Status{})
 	if !c.entry.Disabled() || !c.send.Disabled() {
 		t.Fatal("composer must be disabled while unpaired")
 	}
-	c.setPaired(true)
+	c.setStatus(view.Status{Paired: true, State: domain.StateReady})
 	if c.entry.Disabled() {
 		t.Fatal("composer must be enabled while paired, even offline")
+	}
+}
+
+func TestPausedComposerBlocksSendAndShowsHint(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	c := h.shell.main.composer
+	c.entry.SetText("draft")
+	before := messageCount(tv)
+	h.backend.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseDisplaced)
+	h.waitFor("paused composer", func() bool {
+		return c.entry.Disabled() && c.send.Disabled() && !c.hint.Hidden &&
+			c.hint.Text == view.PausedComposerHint
+	})
+	c.submit()
+	h.queue.drain()
+	if messageCount(tv) != before || c.entry.Text != "draft" {
+		t.Fatal("paused composer sent or lost the draft")
+	}
+	h.backend.SetState(domain.StateTakingOver)
+	h.waitFor("composer disabled during take-over", func() bool {
+		return c.entry.Disabled() && c.send.Disabled() && c.hint.Text == statusTakingOver
+	})
+	h.backend.SetState(domain.StateReady)
+	h.waitFor("composer enabled after take-over", func() bool {
+		return !c.entry.Disabled() && c.hint.Hidden && c.entry.Text == "draft"
+	})
+}
+
+func TestComposerKeepsDraftIfBackendPausesBeforeUIUpdate(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	c := h.shell.main.composer
+	c.entry.SetText("keep this draft")
+	before := messageCount(tv)
+	changed := make(chan struct{}, 1)
+	unsubscribe := h.backend.Subscribe(func(change view.Change) {
+		if change.Kind == view.StatusChanged {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsubscribe()
+	h.backend.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseDisplaced)
+	select {
+	case <-changed: // the backend is paused; the shell's UI callback is still queued
+	case <-time.After(waitTimeout):
+		t.Fatal("backend did not pause")
+	}
+	if c.paused {
+		t.Fatal("test must catch the status before the UI callback")
+	}
+	c.submit()
+	if c.entry.Text != "keep this draft" || messageCount(tv) != before {
+		t.Fatal("stale UI status discarded a draft or queued a send")
+	}
+}
+
+func TestComposerKeepsDraftWhenSendRejectsAfterStatusCheck(t *testing.T) {
+	h := newHarness(t, preview.Options{Paired: true})
+	tv := h.openFirst()
+	c := h.shell.main.composer
+	c.entry.SetText("keep after rejected send")
+	before := messageCount(tv)
+	h.backend.beforeSend = func() {
+		changed := make(chan struct{}, 1)
+		unsubscribe := h.backend.Subscribe(func(change view.Change) {
+			if change.Kind == view.StatusChanged {
+				select {
+				case changed <- struct{}{}:
+				default:
+				}
+			}
+		})
+		defer unsubscribe()
+		h.backend.SetStateWithCause(domain.StateActiveElsewhere, domain.CauseDisplaced)
+		select {
+		case <-changed:
+		case <-time.After(waitTimeout):
+			t.Fatal("backend did not pause inside Send")
+		}
+	}
+	c.submit()
+	if c.entry.Text != "keep after rejected send" || messageCount(tv) != before {
+		t.Fatal("rejected send lost the draft or queued a message")
+	}
+	h.queue.drain()
+	if !c.entry.Disabled() {
+		t.Fatal("composer remained enabled after the paused status arrived")
 	}
 }
 

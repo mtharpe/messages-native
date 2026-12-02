@@ -9,22 +9,26 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"messages-native/internal/app/view"
+	"messages-native/internal/domain"
 )
 
 // composerMaxRows is how tall the entry grows before it scrolls.
 const composerMaxRows = 5
 
 // composer is the message entry and Send button under the thread. It is
-// enabled whenever the app is paired, online or not: offline messages go to
-// the outbox (ADR §11.5).
+// enabled while paired and active, online or not: offline messages go to the
+// outbox, while a paused machine cannot queue a new send (ADR §15.4).
 type composer struct {
-	backend  view.Backend
-	root     *fyne.Container
-	entry    *submitEntry
-	send     *widget.Button
-	convID   string
-	paired   bool
-	activity activitySink // told on typing
+	backend    view.Backend
+	root       *fyne.Container
+	entry      *submitEntry
+	send       *widget.Button
+	hint       *widget.Label
+	convID     string
+	paired     bool
+	paused     bool
+	takingOver bool
+	activity   activitySink // told on typing
 }
 
 func newComposer(backend view.Backend) *composer {
@@ -38,7 +42,9 @@ func newComposer(backend view.Backend) *composer {
 	}
 	c.send = widget.NewButtonWithIcon("", fynetheme.MailSendIcon(), c.submit)
 	c.send.Importance = widget.HighImportance
-	c.root = container.NewPadded(container.NewBorder(nil, nil, nil, c.send, c.entry))
+	c.hint = widget.NewLabel("")
+	c.hint.Hide()
+	c.root = container.NewPadded(container.NewBorder(c.hint, nil, nil, c.send, c.entry))
 	c.sync()
 	return c
 }
@@ -55,28 +61,51 @@ func (c *composer) setConversation(convID string) {
 	c.sync()
 }
 
-// setPaired enables or disables composing.
-func (c *composer) setPaired(paired bool) {
-	c.paired = paired
+// setStatus applies the connection gate and gives paused/take-over states a
+// visible hint even when a draft already fills the entry.
+func (c *composer) setStatus(st view.Status) {
+	c.paired = st.Paired
+	c.paused = st.State == domain.StateActiveElsewhere
+	c.takingOver = st.State == domain.StateTakingOver
+	switch {
+	case c.paused:
+		c.hint.SetText(view.PausedComposerHint)
+		c.hint.Show()
+		c.entry.SetPlaceHolder(view.PausedComposerHint)
+	case c.takingOver:
+		c.hint.SetText(statusTakingOver)
+		c.hint.Show()
+		c.entry.SetPlaceHolder(statusTakingOver)
+	default:
+		c.hint.Hide()
+		c.entry.SetPlaceHolder(composerHint)
+	}
 	c.sync()
 }
 
 func (c *composer) canSend() bool {
-	return c.paired && c.convID != "" && strings.TrimSpace(c.entry.Text) != ""
+	return c.paired && !c.paused && !c.takingOver && c.convID != "" && strings.TrimSpace(c.entry.Text) != ""
 }
 
 func (c *composer) submit() {
 	if !c.canSend() {
 		return
 	}
+	// A backend pause can arrive before the queued UI StatusChanged callback.
+	// Keep the draft if Send would reject it under the current status.
+	status := c.backend.Status()
+	if !status.Paired || status.State == domain.StateActiveElsewhere || status.State == domain.StateTakingOver {
+		return
+	}
 	text := c.entry.Text
-	c.entry.SetText("")
-	c.backend.Send(c.convID, text)
+	if c.backend.Send(c.convID, text) {
+		c.entry.SetText("")
+	}
 }
 
 // sync applies enabled states and grows the entry with its line count.
 func (c *composer) sync() {
-	if c.paired && c.convID != "" {
+	if c.paired && !c.paused && !c.takingOver && c.convID != "" {
 		c.entry.Enable()
 	} else {
 		c.entry.Disable()

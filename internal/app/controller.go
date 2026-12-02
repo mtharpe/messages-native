@@ -74,6 +74,8 @@ type Controller struct {
 	afterConnStateLocked func()
 	// beforeEvent lets tests hold an event before Close drains it.
 	beforeEvent func(domain.Event)
+	// beforeSendEnqueueLocked is a test seam for a pause queued during Send.
+	beforeSendEnqueueLocked func()
 }
 
 var _ view.Backend = (*Controller)(nil)

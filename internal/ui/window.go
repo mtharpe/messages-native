@@ -100,6 +100,7 @@ func (s *shell) attach(w fyne.Window, extraMenus ...*fyne.Menu) {
 // held sign-in and emoji.
 func (s *shell) close() {
 	s.idle.stop()
+	s.status.activity.Stop()
 	s.unsubscribe()
 	if s.pairing != nil {
 		s.pairing.Close()
@@ -158,7 +159,7 @@ func (s *shell) showMain(st view.Status) {
 		s.center.Objects = []fyne.CanvasObject{s.main.object()}
 		s.center.Refresh()
 	}
-	s.main.setPaired(st.Paired)
+	s.main.setStatus(st)
 	s.status.object().Show()
 }
 

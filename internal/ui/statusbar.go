@@ -11,15 +11,16 @@ import (
 	mntheme "messages-native/internal/ui/theme"
 )
 
-// statusBar is the strip under the content: connection state, plus "Use
-// here" when another window holds the session.
+// statusBar is the strip under the content: connection state and the explicit
+// action to take the session on this machine.
 type statusBar struct {
-	backend view.Backend
-	root    *fyne.Container
-	icon    *widget.Icon
-	label   *widget.Label
-	useHere *widget.Button
-	retry   *widget.Button
+	backend  view.Backend
+	root     *fyne.Container
+	icon     *widget.Icon
+	label    *widget.Label
+	useHere  *widget.Button
+	retry    *widget.Button
+	activity *widget.Activity
 }
 
 func newStatusBar(backend view.Backend) *statusBar {
@@ -31,7 +32,9 @@ func newStatusBar(backend view.Backend) *statusBar {
 	b.useHere.Importance = widget.HighImportance
 	b.retry = widget.NewButton(tryAgainStatus, backend.Reconnect)
 	b.retry.Importance = widget.HighImportance
-	b.root = container.NewBorder(nil, nil, b.icon, container.NewHBox(b.useHere, b.retry), b.label)
+	b.activity = widget.NewActivity()
+	b.activity.Hide()
+	b.root = container.NewBorder(nil, nil, b.icon, container.NewHBox(b.activity, b.useHere, b.retry), b.label)
 	return b
 }
 
@@ -44,6 +47,13 @@ func (b *statusBar) update(s view.Status) {
 	b.icon.SetResource(icon)
 	b.useHere.Hidden = s.State != domain.StateActiveElsewhere
 	b.retry.Hidden = s.State != domain.StateError
+	if s.State == domain.StateTakingOver {
+		b.activity.Show()
+		b.activity.Start()
+	} else {
+		b.activity.Stop()
+		b.activity.Hide()
+	}
 	b.root.Refresh()
 }
 
@@ -63,7 +73,9 @@ func statusText(s view.Status) (string, fyne.Resource) {
 	case domain.StatePhoneOffline:
 		return statusPhoneOffline, fynetheme.WarningIcon()
 	case domain.StateActiveElsewhere:
-		return statusActiveElsewhere, fynetheme.InfoIcon()
+		return view.PausedText, fynetheme.InfoIcon()
+	case domain.StateTakingOver:
+		return statusTakingOver, fynetheme.ViewRefreshIcon()
 	case domain.StateError:
 		return statusError, fynetheme.ErrorIcon()
 	case domain.StatePairing:
@@ -91,6 +103,12 @@ func (b *bannerStack) update(s view.Status) {
 	}
 	if s.PreservedCache {
 		b.root.Add(newBanner(bannerPreservedCache))
+	}
+	if s.State == domain.StateActiveElsewhere {
+		b.root.Add(newBanner(view.PausedText))
+		if s.Cause == domain.CauseTakeOverFailed {
+			b.root.Add(newBanner(view.TakeOverFailedText))
+		}
 	}
 	b.root.Refresh()
 }

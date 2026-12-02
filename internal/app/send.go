@@ -14,34 +14,45 @@ import (
 // next sync. When Ready the lane runs a drain right after queuing it, so an
 // older backlog always goes first (FIFO, even just after a reconnect);
 // otherwise it waits (Queued) for the drain on Ready. Composing needs a
-// pairing (R-CA-9).
-func (c *Controller) Send(convID, text string) {
-	if convID == "" || strings.TrimSpace(text) == "" || !c.isPaired() || c.isPaused() {
-		return // paused: nothing new is queued, the composer is off (ADR §15.4)
+// pairing (R-CA-9). The bool reports whether the outbox accepted the item:
+// the UI keeps its draft on false. The pause decision and enqueue share c.mu,
+// so a displacement either wins first and rejects, or waits until the item
+// is accepted into the active outbox (disk or memory mode).
+func (c *Controller) Send(convID, text string) bool {
+	if convID == "" || strings.TrimSpace(text) == "" {
+		return false
 	}
 	now := c.deps.Now()
 	tmpID := domain.NewTmpID()
 	c.mu.Lock()
+	if c.closing || c.loggingOut || c.ctx.Err() != nil || !c.status.Paired || c.pausedLocked() || c.phoneID == "" || c.store == nil {
+		c.mu.Unlock()
+		return false
+	}
 	item := domain.OutboxItem{ID: tmpID, ConvID: convID, Text: text, CreatedAt: now, TmpID: tmpID, PairingHash: c.phoneID}
-	c.mu.Unlock()
 	status := domain.StatusQueued
-	if c.isReady() {
+	if c.status.State == domain.StateReady {
 		status = domain.StatusSending
 	}
+	if c.beforeSendEnqueueLocked != nil {
+		c.beforeSendEnqueueLocked()
+	}
+	s := c.store
+	if err := s.EnqueueOutbox(item); err != nil {
+		c.mu.Unlock()
+		return false
+	}
+	c.pending[item.TmpID] = true
+	_ = s.UpsertMessages(convID, []domain.Message{outgoing(item, status)})
 	c.window.UpsertMessage(outgoing(item, status))
+	c.mu.Unlock()
 	c.notify(threadChanged(convID))
 	c.goLane(func() {
-		s := c.cache()
-		if err := s.EnqueueOutbox(item); err != nil {
-			c.markFailed(item)
-			return
-		}
-		c.addPending(item.TmpID)
-		_ = s.UpsertMessages(convID, []domain.Message{outgoing(item, status)})
 		if c.isReady() {
 			c.drainOutbox() // older items first, then this one
 		}
 	})
+	return true
 }
 
 // outgoing is the optimistic message of an outbox item.

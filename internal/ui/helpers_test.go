@@ -98,6 +98,14 @@ type spyBackend struct {
 	qrCalls      atomic.Int32 // StartPairing (QR): must stay 0
 	cancels      atomic.Int32 // CancelGaiaPairing
 	lastCtx      atomic.Pointer[context.Context]
+	beforeSend   func() // test seam: change state between the UI check and Send
+}
+
+func (s *spyBackend) Send(convID, text string) bool {
+	if s.beforeSend != nil {
+		s.beforeSend()
+	}
+	return s.Backend.Send(convID, text)
 }
 
 func (s *spyBackend) StartPairing(ctx context.Context) (<-chan domain.PairingUpdate, error) {
