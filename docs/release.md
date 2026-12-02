@@ -11,22 +11,22 @@ Before pushing, merging, or publishing a release, complete the [release review c
 | File | Trigger | Does |
 |---|---|---|
 | `.github/workflows/ci.yml` | push to `main`, pull request, and called by the release | `test` on Ubuntu 24.04 and macOS 15 (gofmt, vet, forbidden-pattern grep, `go test -race` under xvfb on Linux, a release build), and `security` (`govulncheck`, `gitleaks` on the full history) |
-| `.github/workflows/release.yml` | tag `vX.Y.Z[-pre]`, or manual run (dry run) | `guard` → `verify` (= ci.yml) → builds → installers → `publish` |
+| `.github/workflows/release.yml` | tag push `vX.Y.Z[-pre]`, or manual dry run on `main` | `guard` → `verify` (= ci.yml) → builds → installers → validation/evidence → tag-only `publish` |
 
 Release flow:
 
 ```
-tag vX.Y.Z
-  guard (valid version, commit is on main)
-    -> verify (all CI gates again; a failure stops the release)
-         -> build-linux (ubuntu-22.04) -> tar.gz ------------------------+
-                                       -> package-flatpak (ubuntu-24.04) +--> publish
-         -> build-macos arm64 (macos-15)  --+                            |    SHA256SUMS
-         -> build-macos amd64 (macos-15-intel)+-> package-macos (.dmg) --+    build provenance
-                                                                              DRAFT GitHub Release
+tag push vX.Y.Z (or manual workflow_dispatch on main only)
+  guard -> verify (all CI gates)
+    -> build/package Linux tar.gz + Flatpak -> validate contents, deps, install and window launch --+
+    -> build both macOS architectures -> package universal DMG -> validate mount, copy-install, signature+
+                                                                                                     |
+                       release-evidence (checksums + manifest + signed attestations) <---------------+
+                         -> tag only: publish DRAFT GitHub Release with installers and evidence
+                         -> manual run: retain installers and validation-evidence artifacts; stop
 ```
 
-A manual run (Actions tab, "Run workflow") does everything except `publish`. Use it to test the pipeline without a tag: the installers are kept as workflow artifacts for 30 days.
+A manual run (Actions tab, "Run workflow") must select the `main` branch. It validates the installers, writes checksums and a run-bound provenance manifest, and creates GitHub build attestations for the exact installer files. The installers and a `validation-evidence` artifact are kept for 30 days; no tag or GitHub Release is created. Dispatching against another ref, including a tag, fails at `guard` before building; manual dispatches never receive the macOS signing environment or run `publish`.
 
 ## 2. Runner matrix (and why)
 
@@ -44,7 +44,7 @@ Runner labels are pinned (no `-latest`), so an image migration never changes a r
 ## 3. Supply-chain and least-privilege choices
 
 - Only five first-party actions (`actions/checkout`, `setup-go`, `upload-artifact`, `download-artifact`, `attest-build-provenance`), each pinned to a full commit SHA with the tag in a comment. Tools (`govulncheck`, `gitleaks`) are run with `go run <module>@<pinned version>`, verified by the Go checksum database. No third-party release or signing action. The release is created with the `gh` CLI that is already on the runner.
-- Workflow-level `permissions: {}`. Jobs get `contents: read`. **Only `publish` can write**: `contents: write` (create the release), `id-token: write` and `attestations: write` (provenance).
+- Workflow-level `permissions: {}`. Build and installer-validation jobs get only `contents: read`. `release-evidence` gets `contents: read`, `id-token: write` and `attestations: write` to create build attestations for the exact installer files; it cannot write repository contents or releases. **Only `publish` gets `contents: write`**, and it receives no attestation permissions.
 - `persist-credentials: false` on every checkout. No `pull_request_target`. No secret is exposed to pull requests.
 - Release builds use `cache: false` for the Go toolchain, so a cache written by a pull request cannot reach a release binary.
 - Tag, version and ref names reach shell steps only through environment variables, never as `${{ }}` inside a script.
@@ -52,7 +52,8 @@ Runner labels are pinned (no `-latest`), so an image migration never changes a r
 - `guard` refuses a tag whose commit is not reachable from `main`.
 - The tar.gz is reproducible (sorted entries, fixed owner, mode and mtime from the commit date). The Flatpak and dmg are not: they pull the latest Flathub runtime, or run `hdiutil`, so they are covered by the checksums and attestation instead.
 - Every installer wraps **the same binary** that CI built and tested (Flatpak and tar.gz share it; the .dmg joins the two macOS builds). Nothing is rebuilt at packaging time.
-- Outputs: `SHA256SUMS` plus a signed SLSA build provenance attestation for every file (Sigstore, through GitHub).
+- Outputs from both tag runs and manual dry runs: `SHA256SUMS`, a `provenance.json` manifest with the exact commit, ref, workflow run, installer names and SHA-256 digests, and a signed SLSA build provenance attestation for each installer (Sigstore, through GitHub). The metadata and validation summaries are uploaded as `validation-evidence`; tag releases also include `SHA256SUMS` and `provenance.json`.
+- Before draft creation, the publish job checks that its downloaded directory contains exactly the three versioned installers, verifies them against the same-run `SHA256SUMS`, and compares their actual digests with the provenance subjects and workflow identity.
 - The release is created as a **draft**. A human reads the notes and clicks Publish. Turn on "Immutable releases" in the repository settings so a published release's assets and tag can never be replaced.
 - Third parties reached at build time, all signature-checked by their tools: Ubuntu apt mirrors, the Flathub runtime (OSTree GPG), the Go module proxy and checksum database.
 
@@ -126,7 +127,16 @@ gh attestation verify messages-native_0.1.0_linux_amd64.tar.gz --repo <owner>/<r
 flatpak install --user ./messages-native_0.1.0_linux_amd64.flatpak
 ```
 
-Dry run: Actions, `release`, **Run workflow**. No tag, nothing published.
+Dry run: Actions, `release`, **Run workflow**, select the `main` branch. No tag or GitHub Release is created; GitHub stores the signed attestation records separately from the downloadable workflow artifacts.
+
+The release workflow validates the exact artifacts after packaging and before either evidence generation or publication:
+
+- Linux: the tarball must contain the expected files under one safe root directory, its binary must be executable with no unresolved shared libraries, and both the extracted tarball app and the Flatpak must install and display a window under Xvfb using the fake backend. The Flatpak smoke resolves and installs its declared Flathub runtime. No account, credentials, phone, or live session is used.
+- macOS: the DMG must verify and mount, the app must copy into a temporary `Applications` directory, its binary must contain arm64 and x86_64 slices, its declared minimum OS must match `MACOS_MIN_VERSION`, and its code signature must pass integrity verification.
+- Both validation jobs upload a JSON summary. `provenance.json` binds those summaries and the package hashes to the exact commit, ref, workflow, run ID and attempt. The `release-evidence` job also creates GitHub's signed build attestations, while holding no release-write permission.
+- Hosted macOS GUI launch is intentionally reported as not tested: the hosted runner previously failed before measurements with an NSGL pixel-format/window-creation error. Gatekeeper acceptance and notarization are also not claimed for ad-hoc-signed dry runs. Public macOS launch still requires a physical Mac check, and normal Gatekeeper acceptance requires Developer ID signing and notarization.
+- The Flatpak bundle and DMG are integrity-checked by their recorded hashes; because packaging uses the current Flathub runtime and `hdiutil`, their bytes are not claimed as reproducible. The tarball remains the reproducible package.
+- The macOS validation job is capped at 15 hosted minutes per run (macOS minutes count at 10x on a private repository); Linux validation installs Flatpak tooling and its runtime. The workflow makes no application deployment and causes no service downtime.
 
 **Rollback.**
 - Before Publish (draft): delete the draft release and the tag (`gh release delete vX.Y.Z --cleanup-tag`). Nothing is public.

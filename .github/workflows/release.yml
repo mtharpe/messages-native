@@ -1,8 +1,8 @@
 # Release pipeline (ticket #17). Every build runs here, none on a developer machine.
 #   push a tag vMAJOR.MINOR.PATCH  -> gates, builds, installers, checksums, provenance,
 #                                     then a DRAFT GitHub Release that a human publishes.
-#   run manually (workflow_dispatch) -> a dry run: same gates, builds and installers,
-#                                     kept as workflow artifacts, nothing published.
+#   run manually on main (workflow_dispatch) -> dry run with validation and evidence;
+#                                               no tag or GitHub Release.
 # Design, runbook and rollback: docs/release.md.
 # Every `uses:` is pinned to a full commit SHA; the comment names the tag it came from.
 name: release
@@ -39,6 +39,10 @@ jobs:
           persist-credentials: false
       - name: Version is valid and the commit is reachable from main
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "refusing manual dry run: select the main branch" >&2
+            exit 1
+          fi
           scripts/release-version.sh
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             # The UI still opens on an in-memory demo backend until the Controller is wired
@@ -166,10 +170,9 @@ jobs:
       contents: read
     runs-on: macos-15
     timeout-minutes: 45
-    # Signing secrets live in this GitHub Environment, not in repository secrets. Only a tag
-    # run attaches it (its deployment policy allows tags v*.*.* only), so a dry run on any
-    # branch never sees them and signs ad-hoc (docs/release.md).
-    environment: ${{ github.ref_type == 'tag' && 'release-macos' || null }}
+    # Signing secrets live in this GitHub Environment, not in repository secrets. Only an
+    # actual tag push attaches it; a manual dispatch never sees them or publishes (docs/release.md).
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release-macos' || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,16 +205,140 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  validate-linux:
+    name: validate (linux installers)
+    needs: [package-flatpak, build-linux]
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-linux-tarball
+          path: ${{ runner.temp }}/tarball
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-linux-flatpak
+          path: ${{ runner.temp }}/flatpak
+      - name: Install validation tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak jq xdotool xvfb
+      - name: Validate and smoke-test Linux installers
+        run: |
+          mapfile -t tarballs < <(find "$RUNNER_TEMP/tarball" -maxdepth 1 -type f -name '*.tar.gz' -print)
+          mapfile -t bundles < <(find "$RUNNER_TEMP/flatpak" -maxdepth 1 -type f -name '*.flatpak' -print)
+          [[ "${#tarballs[@]}" -eq 1 && "${#bundles[@]}" -eq 1 ]]
+          scripts/validate-linux-release-artifacts.sh "${tarballs[0]}" "${bundles[0]}"
+          jq -n --arg tarball "${tarballs[0]##*/}" --arg flatpak "${bundles[0]##*/}" \
+            '{platform:"linux", artifacts:{tarball:$tarball, flatpak:$flatpak},
+              checks:{archiveContents:"passed", sharedLibraries:"passed",
+                tarballInstallAndWindowLaunch:"passed", flatpakInstallAndWindowLaunch:"passed"},
+              limits:["Fake backend only; no account, credentials, or real network session."]}' \
+            >"$RUNNER_TEMP/linux-validation.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-linux
+          path: ${{ runner.temp }}/linux-validation.json
+          if-no-files-found: error
+          retention-days: 30
+
+  validate-macos:
+    name: validate (macos dmg)
+    needs: package-macos
+    permissions:
+      contents: read
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/dmg
+      - name: Validate and inspect the macOS installer
+        env:
+          MACOS_MIN_VERSION: ${{ env.MACOS_MIN_VERSION }}
+        run: |
+          mapfile -t images < <(find "$RUNNER_TEMP/dmg" -maxdepth 1 -type f -name '*.dmg' -print)
+          [[ "${#images[@]}" -eq 1 ]]
+          scripts/validate-macos-dmg.sh "${images[0]}"
+          jq -n --arg dmg "${images[0]##*/}" \
+            '{platform:"macos", artifacts:{dmg:$dmg},
+              checks:{imageMount:"passed", appCopyInstall:"passed", universalArchitectures:"passed",
+                minimumOS:"passed", signatureIntegrity:"passed",
+                guiLaunch:"not-tested-hosted-NSGL", gatekeeper:"not-assessed"},
+              limits:["Hosted macOS has not demonstrated reliable NSGL window creation.",
+                "Manual dry runs use ad-hoc signing and cannot establish public Gatekeeper acceptance or notarization."]}' \
+            >"$RUNNER_TEMP/macos-validation.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-macos
+          path: ${{ runner.temp }}/macos-validation.json
+          if-no-files-found: error
+          retention-days: 30
+
+  release-evidence:
+    name: validate (checksums and provenance)
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag')
+    needs: [validate-linux, validate-macos]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validation-linux
+          path: ${{ runner.temp }}/validation
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validation-macos
+          path: ${{ runner.temp }}/validation
+      - id: release-version
+        run: echo "value=$(scripts/release-version.sh)" >>"$GITHUB_OUTPUT"
+      - name: Create dry-run checksums and provenance manifest
+        env:
+          EVIDENCE_COMMIT: ${{ github.sha }}
+          EVIDENCE_REF: ${{ github.ref }}
+          EVIDENCE_VERSION: ${{ steps.release-version.outputs.value }}
+          EVIDENCE_REPOSITORY: ${{ github.repository }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVIDENCE_WORKFLOW: ${{ github.workflow }}
+        run: scripts/create-release-evidence.sh "$RUNNER_TEMP/dist" "$RUNNER_TEMP/validation" "$RUNNER_TEMP/evidence"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-evidence
+          path: ${{ runner.temp }}/evidence/*
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
     name: publish (draft release)
     # Only a tag publishes; a manual dry run stops after packaging.
-    if: github.ref_type == 'tag'
-    needs: [package-flatpak, package-macos, build-linux]
-    # The only job that can write: contents for the release, the other two for provenance.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release-evidence
+    # Only this job can write a GitHub Release. Attestation permission is isolated above.
     permissions:
       contents: write
-      id-token: write
-      attestations: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -225,15 +352,20 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
-      - name: Checksums
-        working-directory: dist
-        run: |
-          sha256sum -- * > ../SHA256SUMS
-          mv ../SHA256SUMS SHA256SUMS
-          cat SHA256SUMS
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          subject-path: dist/*
+          name: validation-evidence
+          path: evidence
+      - name: Verify downloaded release files against same-run evidence
+        env:
+          EVIDENCE_COMMIT: ${{ github.sha }}
+          EVIDENCE_REF: ${{ github.ref }}
+          EVIDENCE_REPOSITORY: ${{ github.repository }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVIDENCE_WORKFLOW: ${{ github.workflow }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: scripts/verify-release-evidence.sh dist evidence "${RELEASE_TAG#v}"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -251,4 +383,5 @@ jobs:
           fi
           sed -e "s/@VERSION@/${version}/g" -e "s/@TAG@/${TAG}/g" -e "s#@REPO@#${GH_REPO}#g" \
             packaging/release-notes.md >>"$notes"
-          gh release create "$TAG" "${flags[@]}" --notes-file "$notes" dist/*
+          gh release create "$TAG" "${flags[@]}" --notes-file "$notes" \
+            dist/* evidence/SHA256SUMS evidence/provenance.json
