@@ -142,6 +142,9 @@ func (s *shell) refreshStatus() {
 	notice := ""
 	if st.Cause == domain.CauseAuth {
 		notice = view.GaiaSessionEndedText
+		if st.PreservedCache {
+			notice = view.GaiaSessionEndedRetainedCacheText
+		}
 	}
 	s.pairing.setNotice(notice)
 }

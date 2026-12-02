@@ -1,9 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +18,8 @@ import (
 
 	"messages-native/internal/app"
 	"messages-native/internal/app/view"
+	"messages-native/internal/cache"
+	"messages-native/internal/config"
 	"messages-native/internal/domain"
 	"messages-native/internal/fake"
 	"messages-native/internal/session"
@@ -209,6 +216,12 @@ type blockingSends struct {
 	once    sync.Once
 }
 
+// offlineUnpair simulates the phone being unreachable during Logout. The
+// Controller must still wipe locally and tell the user to remove the device.
+type offlineUnpair struct{ domain.Messenger }
+
+func (offlineUnpair) Unpair(context.Context) error { return domain.ErrNotConnected }
+
 func (b *blockingSends) SendText(ctx context.Context, _, _, _ string) error {
 	b.once.Do(func() { close(b.entered) })
 	<-ctx.Done()
@@ -258,6 +271,70 @@ func TestRealControllerPairSendLogout(t *testing.T) {
 	}
 }
 
+func TestRealControllerOfflineLogoutShowsPhoneRemovalAfterLocalWipe(t *testing.T) {
+	env := realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir(),
+		wrap: func(m *fake.Messenger) domain.Messenger { return offlineUnpair{Messenger: m} }}
+	rh := launchReal(t, env)
+	rh.queue.drain()
+	pairByPaste(t, rh.shell.pairing)
+	rh.waitFor("paired cache", func() bool {
+		return rh.secrets.saved() && rh.ctrl.Status().State == domain.StateReady && len(rh.ctrl.Conversations()) > 0
+	})
+	rh.messenger.Load().SetStateWithCause(domain.StateReconnecting, domain.CauseNetwork, nil)
+	rh.waitFor("offline cached view", func() bool {
+		return rh.shell.main != nil && rh.shell.status.label.Text == statusOffline && len(rh.shell.main.list.items) > 0
+	})
+	rh.shell.account.logout.Action()
+	if rh.shell.confirmer.dialog == nil {
+		t.Fatal("offline logout did not ask for confirmation")
+	}
+	rh.shell.confirmer.dialog.Confirm()
+	rh.waitFor("local logout wipe", func() bool {
+		return rh.shell.pairing != nil && !rh.ctrl.Status().Paired && !rh.secrets.saved()
+	})
+	if _, err := rh.key.Load(); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("cache key survived offline logout: %v", err)
+	}
+	if exists, err := cache.Exists(rh.cacheDir); err != nil || exists {
+		t.Fatalf("cache file survived offline logout: exists=%v err=%v", exists, err)
+	}
+	if !rh.ctrl.Status().HasBanner(view.BannerUnpairFailed) ||
+		!containsText(visibleTexts(rh.window), view.GaiaUnpairFailedText) ||
+		!containsText(visibleTexts(rh.window), view.GaiaLoggedOutText) {
+		t.Fatal("offline logout did not show phone-device and cookie guidance")
+	}
+	if !rh.shell.pairing.notice.Hidden {
+		t.Fatal("explicit offline logout was presented as a fatal auth error")
+	}
+}
+
+func TestRealControllerOfflineOutboxKeepsCachedThread(t *testing.T) {
+	rh := newRealHarness(t)
+	rh.queue.drain()
+	pairByPaste(t, rh.shell.pairing)
+	rh.waitFor("Ready", func() bool { return rh.ctrl.Status().State == domain.StateReady && len(rh.ctrl.Conversations()) > 0 })
+	tv := rh.openConv("conv-1")
+	before := messageCount(tv)
+	rh.messenger.Load().SetState(domain.StatePhoneOffline, nil)
+	rh.waitFor("phone unreachable", func() bool { return rh.shell.status.label.Text == statusPhoneOffline })
+	rh.messenger.Load().SetStateWithCause(domain.StateReconnecting, domain.CauseNetwork, nil)
+	rh.waitFor("network offline", func() bool { return rh.shell.status.label.Text == statusOffline })
+	if messageCount(tv) != before || rh.shell.main.composer.entry.Disabled() {
+		t.Fatal("offline state lost the cached thread or disabled composing")
+	}
+	rh.shell.main.composer.entry.SetText("send after reconnect")
+	rh.shell.main.composer.submit()
+	rh.waitFor("queued offline", func() bool {
+		m, ok := findMessage(tv, "send after reconnect")
+		return ok && m.Status == domain.StatusQueued && rh.ctrl.PendingOutbox() == 1
+	})
+	rh.messenger.Load().SetState(domain.StateReady, nil)
+	rh.waitFor("delivered after reconnect", func() bool {
+		m, ok := findMessage(tv, "send after reconnect")
+		return ok && m.Status == domain.StatusDelivered && rh.ctrl.PendingOutbox() == 0
+	})
+}
+
 func TestRealControllerFatalAuthNoticeStays(t *testing.T) {
 	rh := newRealHarness(t)
 	rh.queue.drain()
@@ -270,11 +347,58 @@ func TestRealControllerFatalAuthNoticeStays(t *testing.T) {
 	rh.waitFor("wipe done", func() bool { return !rh.secrets.saved() })
 	rh.queue.drain()
 	st := rh.ctrl.Status()
-	if st.Cause != domain.CauseAuth || rh.shell.pairing.notice.Hidden {
-		t.Fatalf("signed-out notice lost after the wipe (cause %v)", st.Cause)
+	if st.Cause != domain.CauseAuth || rh.shell.pairing.notice.Hidden ||
+		rh.shell.pairing.notice.Text != view.GaiaSessionEndedText {
+		t.Fatalf("signed-out re-pair notice lost after the wipe (cause %v, text %q)",
+			st.Cause, rh.shell.pairing.notice.Text)
 	}
 	if st.HasBanner(view.BannerUnpairFailed) {
 		t.Fatal("unexpected unpair banner")
+	}
+}
+
+func TestRealControllerAuthRevokeExplainsRetainedCache(t *testing.T) {
+	env := realEnv{secrets: &memSecrets{}, key: &memKey{}, cacheDir: t.TempDir()}
+	first := launchReal(t, env)
+	first.queue.drain()
+	pairByPaste(t, first.shell.pairing)
+	first.waitFor("saved session and encrypted cache", func() bool {
+		exists, err := cache.Exists(env.cacheDir)
+		return err == nil && exists && first.secrets.saved() && first.ctrl.Status().State == domain.StateReady
+	})
+	path := filepath.Join(env.cacheDir, config.CacheFileName)
+	if err := first.ctrl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path) // snapshot after Close flushes the first store
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.key.Delete(); err != nil { // simulate a missing legacy key; preserve the old file
+		t.Fatal(err)
+	}
+
+	second := launchReal(t, env)
+	second.waitFor("retained cache with active session", func() bool {
+		st := second.ctrl.Status()
+		return st.Paired && st.PreservedCache && st.State == domain.StateReady
+	})
+	second.messenger.Load().SetStateWithCause(domain.StateUnpaired, domain.CauseAuth, domain.ErrSessionRevoked)
+	second.waitFor("re-pair screen with retained cache", func() bool {
+		st := second.ctrl.Status()
+		return second.shell.pairing != nil && !st.Paired && st.PreservedCache
+	})
+	notice := second.shell.pairing.notice.Text
+	if second.shell.pairing.notice.Hidden || !strings.Contains(notice, "older encrypted local cache") ||
+		!strings.Contains(notice, "Clear local cache") || strings.Contains(notice, "were erased") {
+		t.Fatalf("retained-cache sign-out notice is misleading: %q", notice)
+	}
+	if !containsText(visibleTexts(second.window), bannerPreservedCache) || second.shell.account.clearCache.Disabled {
+		t.Fatal("retained-file banner or explicit Clear local cache path is missing")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("automatic auth revoke changed the retained encrypted file: %v", err)
 	}
 }
 

@@ -37,7 +37,14 @@ const GaiaUnpairFailedText = "This computer could not tell your phone. " +
 	"Remove it on the phone: Messages › Device pairing."
 
 // GaiaSessionEndedText is shown after Google ended the session (Status Cause
-// CauseAuth with Paired false, R-GA-7): the browser session the cookies came
-// from was signed out or expired.
-const GaiaSessionEndedText = "Your Google session ended, so this computer was signed out and its saved messages were erased. " +
+// CauseAuth with Paired false, R-GA-7). It makes no universal erase claim:
+// an older encrypted cache may be intentionally retained.
+const GaiaSessionEndedText = "Your Google session ended, so this computer was signed out. " +
+	"Sign in again in a private browser window and paste new cookies to reconnect."
+
+// GaiaSessionEndedRetainedCacheText explains the preserved legacy file and
+// points to the only explicit local purge when Status.PreservedCache is true.
+const GaiaSessionEndedRetainedCacheText = "Your Google session ended, so this computer was signed out. " +
+	"An older encrypted local cache remains on this computer and may contain unsent messages. " +
+	"To remove it, choose Account > Clear local cache. " +
 	"Sign in again in a private browser window and paste new cookies to reconnect."
