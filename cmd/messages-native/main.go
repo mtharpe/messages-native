@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"messages-native/internal/app"
@@ -24,11 +25,21 @@ func main() { os.Exit(run()) }
 func run() int {
 	useFake := flag.Bool("fake", false, "run on the in-memory fake backend: no network, keychain or real cache (development)")
 	flag.Parse()
+	return runWithHardening(harden.Apply, func() int { return startApp(*useFake) }, os.Stderr)
+}
 
-	if err := harden.Apply(); err != nil {
-		fmt.Fprintln(os.Stderr, "warning: process hardening incomplete:", err) // an errno, no data
+// runWithHardening is the boundary before lock, keychain, Controller and UI
+// initialization. start is called only after the mandatory OS gates pass.
+func runWithHardening(apply func() error, start func() int, output io.Writer) int {
+	if apply() != nil {
+		fmt.Fprintln(output, "cannot start: process hardening failed")
+		return 1
 	}
-	if !*useFake {
+	return start()
+}
+
+func startApp(useFake bool) int {
+	if !useFake {
 		lock, err := harden.LockInstance()
 		switch {
 		case errors.Is(err, harden.ErrAlreadyRunning):
@@ -42,7 +53,7 @@ func run() int {
 	}
 	memtrim.Apply() // memory limit and GC percent (ADR §11.7, #25)
 
-	deps, cleanup, err := buildDeps(*useFake)
+	deps, cleanup, err := buildDeps(useFake)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cannot start:", err)
 		return 1
