@@ -264,10 +264,11 @@ jobs:
         env:
           MACOS_MIN_VERSION: ${{ env.MACOS_MIN_VERSION }}
         run: |
-          mapfile -t images < <(find "$RUNNER_TEMP/dmg" -maxdepth 1 -type f -name '*.dmg' -print)
-          [[ "${#images[@]}" -eq 1 ]]
-          scripts/validate-macos-dmg.sh "${images[0]}"
-          jq -n --arg dmg "${images[0]##*/}" \
+          images="$(find "$RUNNER_TEMP/dmg" -maxdepth 1 -type f -name '*.dmg' -print)"
+          [[ -n "$images" && "$images" != *$'\n'* ]]
+          image_name="${images##*/}"
+          scripts/validate-macos-dmg.sh "$images"
+          jq -n --arg dmg "$image_name" \
             '{platform:"macos", artifacts:{dmg:$dmg},
               checks:{imageMount:"passed", appCopyInstall:"passed", universalArchitectures:"passed",
                 minimumOS:"passed", signatureIntegrity:"passed",
