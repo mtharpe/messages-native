@@ -1,6 +1,6 @@
 # Messages Native: CI and release pipeline
 
-Owner: DevOps · Tickets: #15 (CI), #17 (release) · Status: **draft**, not active. There is no GitHub remote yet.
+Owner: DevOps · Tickets: #15 (CI), #17 (release) · Status: GitHub workflows active; CI and a non-publishing tagless release dry run passed on `d400b20`. No release tag has been created.
 Requirements from the user: the CI host is GitHub Actions; **every build runs in GitHub Actions** (no local release builds); installers are downloaded from **GitHub Releases**.
 Security rules followed: `docs/security.md` R-SC-1 to R-SC-4, R-CO-3 (the app contacts nothing else, so neither does the installer).
 
@@ -73,7 +73,7 @@ Recommendation: **Flatpak + tar.gz for v1**; add .deb if Ubuntu users ask.
 
 ### macOS: .dmg
 
-A universal (arm64 + x86_64) `Messages Native.app` in a `.dmg`, minimum **macOS 13**. The release is built with Go 1.27, which dropped macOS 12 (the ADR's macOS 12 came from Go 1.26). The floor is one variable, `MACOS_MIN_VERSION` in `release.yml`; the packaging step refuses a binary that does not declare it. Supporting macOS 12 again means building releases with Go 1.26.x (a decision for the architect; macOS 12 has been out of Apple support since 2024).
+A universal (arm64 + x86_64) `Messages Native.app` in a `.dmg`, minimum **macOS 13**. The release uses Go 1.27, which requires macOS 13. The floor is one variable, `MACOS_MIN_VERSION` in `release.yml`; the packaging step refuses a binary that does not declare it. Supporting macOS 12 again means building releases with Go 1.26.x (a decision for the architect; macOS 12 has been out of Apple support since 2024).
 
 | Signing mode | Cost | What the user sees |
 |---|---|---|
@@ -93,14 +93,11 @@ Decided by the user (2026-11-28):
 4. The app icon is a **generated placeholder** (`packaging/icons/dev.messagesnative.app.png`, a plain speech bubble). Replace the file when real artwork exists; nothing else changes.
 5. The licence is **AGPL-3.0-only**.
 
-Still open:
-- **macOS minimum: 13 (what is drafted) or 12.** Go 1.27 needs 13; keeping 12 means releasing with Go 1.26.x. The README and ADR §10.5 still say 12 until the architect and user decide.
+The macOS minimum is **13**, as decided for Go 1.27 and stated in the README and ADR §10.5.
 
-To do once the remote exists (user, in the repository settings):
-- Actions enabled, "Read repository contents" as the default workflow permission, branch protection on `main` requiring the `ci` jobs, "Immutable releases" on.
-- A tag ruleset for `v*`: only maintainers create tags, nobody updates or deletes them. The `guard` job only proves the commit is on `main` if tag pushes are restricted.
-- An Environment named `release-macos` with deployment policy "selected tags: `v*.*.*`" and a **required reviewer**. Only tag runs attach that Environment, so a dry run on any branch never receives signing secrets and signs ad-hoc.
-- Then DevOps runs the release workflow manually (dry run) and fixes what the first real run shows (section 7).
+The GitHub remote and repository settings are active; their applied state and the
+accepted gap in `main` protection are recorded below. The tagless release dry
+run has completed, without creating a tag or GitHub Release.
 
 ### Repository settings applied (2026-11-28)
 
@@ -110,7 +107,7 @@ Default workflow token read-only; "require actions pinned to a full SHA" on; imm
 
 ## 6. Runbook
 
-Cut a release (once the remote exists):
+Cut a release only after the remaining release gates are satisfied:
 
 ```sh
 git tag -s v0.1.0 -m "v0.1.0"        # or -a if you do not sign tags
@@ -147,11 +144,12 @@ The release workflow validates the exact artifacts after packaging and before ei
 
 ## 7. Known risks and what is not verified yet
 
-This draft was linted (`actionlint`, `shellcheck`) and the version and tarball scripts were run locally. Nothing could run on GitHub, because there is no remote. The first dry run will show:
-
-- the apt package list for Fyne on Ubuntu (`libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev`). The build was checked in the Fedora distrobox, where Fyne 2.8 links the X11 and Wayland libraries;
-- the Flatpak build (runtime 25.08 and that it contains the X11, Wayland and GL libraries the binary links);
-- the macOS minimum-version check and the universal binary;
-- the signing and notarization path (needs the secrets above).
+GitHub Actions CI and a non-publishing tagless release dry run passed on
+`d400b20`. The dry run built and validated the Linux tarball and Flatpak and
+the universal macOS DMG, then uploaded checksums, provenance, attestations and
+validation evidence (#36). It did not create a tag or GitHub Release. The hosted
+macOS runner did not validate GUI launch or Gatekeeper acceptance; physical-Mac
+launch, notarization, #18 real-phone testing, #24 Mac benchmarks and the final
+#25 memory check remain outside that result.
 
 Costs: public repository, hosted runners, all free. Private repository: Linux minutes are 1x and macOS 10x of the plan's allowance; a release run uses about 40 macOS minutes.

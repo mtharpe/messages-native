@@ -1,5 +1,5 @@
 # Continuous integration. Also called by release.yml, so a release re-runs every gate.
-# Not active until the repository is pushed to GitHub (ticket #15).
+# Active on GitHub; runs on main pushes and pull requests (ticket #15).
 # Every `uses:` is pinned to a full commit SHA; the comment names the tag it came from.
 # To bump one: resolve the new tag to a commit (gh api repos/<owner>/<repo>/commits/<tag> --jq .sha).
 name: ci

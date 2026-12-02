@@ -378,9 +378,12 @@ Detailed requirements with IDs (R-KC, LG, QR, CO, TR, IN, AR, PR, SC) are in
    reproduce a case. Before commit they are scrubbed of phone numbers, names,
    message text and keys, and QA reviews the scrubbing. The owner is whoever holds
    step 4.
-3. **CI:** there is no git remote yet, so the CI host is still open. Write the
-   workflow for GitHub Actions (ubuntu + macos, xvfb for the UI smoke test) as a
-   draft. It is only switched on once the user picks a host.
+3. **CI:** at this 2026-11-28 decision point, there was no git remote and the CI
+   host was still open; a GitHub Actions workflow for Ubuntu and macOS (xvfb for
+   UI smoke tests) was drafted. The user later chose GitHub Actions, the GitHub
+   remote was added, and CI became active. CI and non-publishing tagless artifact
+   validation passed on `d400b20` (#15, #17, #36). Real-phone and physical-Mac
+   production gates remain separate.
 4. **Notifications:** out of scope for v1, so there is no abstraction now. When
    they are added, they go behind a `Notifier` port in `domain`, with a fake.
 5. **Platforms:** Linux amd64 (arm64 best effort); **macOS ≥ 13**, both arm64 and
