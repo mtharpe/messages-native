@@ -236,10 +236,49 @@ against the previous row fails.
 ## macOS (ticket #24)
 
 Status: the workflow, macOS script, and Swift helper were committed in
-`8d425a7`, but no macOS run has been executed, so there are no Mac numbers. The
-#24 gate correction must be committed and pushed before dispatch. Per the
-standing rule, QA does not use `gh` or HTTPS for GitHub.
-Dispatch `bench-macos` with `runs=3` and `idle_seconds=600` (10 minutes).
+`8d425a7`; the #24 gate correction is on `main` as `8ca7410`. A user-authorized
+dispatch ran on 2026-12-02 with `runs=3` and `idle_seconds=600` at main SHA
+`c3ef3f1` ([run 46807765108](https://github.com/mtharpe/messages-native/actions/runs/46807765108)).
+Setup, checkout, Go installation, and the environment probe succeeded. The
+benchmark failed on its first iteration before opening a window: `run1.stderr`
+reports GLFW `NSGL: Failed to find a suitable pixel format` / `FormatUnavailable`.
+The TCC probe reported `auth_value=2` for Accessibility and ScreenCapture; QA
+found no TCC denial. The uploaded `results.tsv` is empty, so there are no Mac
+memory or first-paint measurements and this attempt is not a benchmark pass.
+The artifact is `bench-macos` ID `15568958369` and contains `results.tsv` and
+`run1.stderr`.
+
+**Hosted-runner diagnosis and rerun path.** The standard `macos-15` label
+resolved to an M1 arm64 hosted VM and failed to create an NSGL pixel format.
+The pinned `github.com/go-gl/glfw/v3.4/glfw` `v0.1.0-pre.2` version requests
+`NSOpenGLPFAAccelerated` and returns `FormatUnavailable` when macOS cannot create
+that pixel format; this version has no software-renderer retry. The
+[upstream GLFW discussion](https://github.com/glfw/glfw/issues/2080) documents
+the same failure and a software-renderer fallback for GPU-less macOS VMs. That
+fallback is not present in our pinned binding, and software rendering would
+change the graphics baseline, so it is not yet an accepted measurement path.
+
+GitHub lists `macos-15-xlarge` as an M2 runner with eight GPU hardware-acceleration
+cores ([runner specifications](https://docs.github.com/en/actions/reference/runners/larger-runners)).
+Larger runners are available only to organizations and enterprises on GitHub
+Team or GitHub Enterprise Cloud, and require runner-group access and billing
+configuration ([eligibility and access](https://docs.github.com/en/actions/how-tos/manage-runners/larger-runners/use-larger-runners)).
+This repository is owned by a personal account, so that runner is not available
+to it as currently configured. No runner migration, billing change, workflow
+change, or rerun has been authorized. Do not dispatch another 3-run/600-second
+job until a repeatable window/GL path is selected and validated.
+
+**Real-Mac measurement path (unvalidated).** Use a physical Mac running macOS
+13 or later in an active logged-in GUI session. Install Go 1.27.4 and Xcode Command Line Tools
+(`swiftc`); grant Accessibility and Screen Recording permission to Terminal
+and any process macOS prompts for; keep the session awake during the three runs.
+From the repository checkout, run
+`BENCH_RUNS=3 BENCH_IDLE_SECS=600 scripts/bench-memory-macos.sh`. The script
+seeds its own synthetic cache and does not require Google cookies, a phone, or a
+live account. Send `results.tsv`, `report.txt`, and the run screenshots to QA.
+This path is not yet validated; #24 remains open until an operator supplies a
+complete three-run artifact for QA to review against the raw-kB gates.
+Per the standing rule, QA does not use `gh` or HTTPS for GitHub.
 
 The workflow collects and uploads measurements; it does not fail when a
 threshold is exceeded. A green run means data collection completed, not that
@@ -264,16 +303,19 @@ value down to the threshold.
 
 How it works, and what it cannot show:
 
-- **Window and input.** There is no display to attach: a hosted macOS runner
-  has a logged-in GUI session, so the app opens a normal window, found with the
-  CoreGraphics window list. Synthetic clicks need the Accessibility permission
-  and screenshots need Screen Recording (macOS TCC permissions); neither is
+- **Window and input.** Window creation requires a usable NSGL pixel format.
+  The standard `macos-15` hosted run had a logged-in GUI session but failed
+  before a window opened; see run 46807765108 above. When GL context creation
+  succeeds, the window is found with the CoreGraphics window list. Synthetic
+  clicks need Accessibility permission; screenshots need Screen Recording
+  (macOS TCC permissions); neither is
   guaranteed or reliably grantable on the hosted runner. The workflow attempts
   a best-effort TCC status query but cannot grant permissions; the script fails
   clearly when input or capture is unavailable.
   The script checks that the first click opened a thread (the thread pane
-  screenshot must grow) and stops with a clear error if not, so a first run may
-  need a permission fix and a rerun.
+  screenshot must grow) and stops with a clear error if not. On a physical Mac,
+  grant the relevant TCC permission and rerun if that check fails; a permission
+  grant does not fix the hosted NSGL pixel-format failure described above.
 - **Memory is physical footprint, not PSS.** It is read with `vmmap -summary`
   ("Physical footprint" and its own peak). It includes compressed pages and
   graphics memory charged to the process, and it leaves out the shared-cache
@@ -281,8 +323,11 @@ How it works, and what it cannot show:
   compare with the 140 MB idle and 150 MB load gates on a Mac (120 MB idle is a
   stretch goal), but it must not be
   compared with the Linux PSS rows.
-- **Graphics.** The runner is a virtual machine with a paravirtualised GPU, so
-  this is not a bare-metal GPU either. Treat the numbers as indicative.
+- **Graphics.** Standard `macos-15` is a hosted VM, but this run did not expose
+  a usable accelerated NSGL pixel format. Do not infer that a runner label
+  guarantees an OpenGL-capable window; record the actual runner and renderer
+  for each measurement. Larger runner types are discussed above but are not
+  available to this personal repository as currently configured.
 - **Cold start.** The window-shown time is polled every 5 ms. First paint is
   inferred from the window screenshot's PNG size passing 30,000 bytes
   (`BENCH_PAINT_BYTES`); that threshold is a heuristic calibrated on Linux
