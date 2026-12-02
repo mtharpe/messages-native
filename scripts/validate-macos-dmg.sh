@@ -42,7 +42,7 @@ app="$mountpoint/Messages Native.app"
 installed_app="$work/Applications/Messages Native.app"
 ditto "$app" "$installed_app"
 binary="$installed_app/Contents/MacOS/messages-native"
-lipo -verify_arch arm64 x86_64 "$binary"
+lipo "$binary" -verify_arch arm64 x86_64
 minimum="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$installed_app/Contents/Info.plist")"
 [[ "$minimum" == "$MACOS_MIN_VERSION" ]] || {
   echo "DMG declares macOS $minimum; expected $MACOS_MIN_VERSION" >&2
