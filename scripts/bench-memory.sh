@@ -41,6 +41,11 @@ MESSAGES=${BENCH_MESSAGES:-2000} # seeded messages per conversation (baseline: 5
 BIN=${BENCH_BIN:-bin/membench}
 LDFLAGS=${BENCH_LDFLAGS:-}      # e.g. the list-photos build of #21 (Makefile)
 ARTIFACT_ONLY=${BENCH_ARTIFACT_ONLY:-0}
+CLICK_DIAGNOSTIC=${BENCH_CLICK_DIAGNOSTIC:-0} # private synthetic first-click metadata only
+[ "$CLICK_DIAGNOSTIC" = 0 ] || [ "$CLICK_DIAGNOSTIC" = 1 ] || { echo 'bench-memory: BENCH_CLICK_DIAGNOSTIC must be 0 or 1' >&2; exit 2; }
+if [ "$CLICK_DIAGNOSTIC" = 1 ]; then
+  source "$(dirname "$SELF")/bench-memory-click-debug.sh"
+fi
 
 # Layout of the 960x640 window (internal/config WindowWidth/Height) in pixels.
 LIST_X=150          # inside the conversation list
@@ -125,6 +130,13 @@ sample() {
 inner() {
   RUN_NO=$1
   local run=$1 dir pid wid t0 t_map t_paint peak=0 cur
+  unset MEMBENCH_CLICK_DEBUG
+  CLICK_DEBUG_FILE=''
+  if [ "$CLICK_DIAGNOSTIC" = 1 ] && [ "$run" -eq 1 ]; then
+    need identify
+    click_debug_start "$OUT/run1-click-debug.txt"
+    export MEMBENCH_CLICK_DEBUG="$CLICK_DEBUG_FILE"
+  fi
   dir=$(mktemp -d "${TMPDIR:-/tmp}/membench-XXXXXX"); chmod 700 "$dir"
   CUR_DIR=$dir
   "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES" ${BENCH_PHOTOS:+-photos}
@@ -157,6 +169,10 @@ inner() {
   while IFS="=" read -r k v; do # X= and Y= lines of xdotool's own output, digits only
     case $k in X|Y) [[ $v =~ ^[0-9]+$ ]] && printf -v "$k" %s "$v";; esac
   done < <(xdotool getwindowgeometry --shell "$wid")
+  if [ -n "$CLICK_DEBUG_FILE" ]; then
+    click_debug_snapshot before "$wid"
+    click_debug_map "$OUT/run$run-1-painted.png" "$((X + LIST_X))" "$((Y + FIRST_ROW_Y))" "$LIST_X" "$FIRST_ROW_Y"
+  fi
   local i y
   for i in $(seq 0 $((THREADS - 1))); do
     if [ "$i" -lt "$VISIBLE_ROWS" ]; then
@@ -167,6 +183,9 @@ inner() {
     fi
     xdotool mousemove $((X + LIST_X)) "$y" click 1
     sleep 0.4
+    if [ "$i" -eq 0 ] && [ -n "$CLICK_DEBUG_FILE" ]; then
+      click_debug_snapshot after "$wid"
+    fi
     if [ "$i" -eq 0 ]; then # the load phase is meaningless if a click does not open a thread
       sleep 1
       cur=$(import -window "$wid" -crop "${PANE_GEOMETRY}" -format %k info: 2>/dev/null || echo 0)

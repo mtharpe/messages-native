@@ -157,6 +157,9 @@ func run(dir string, threads, scrolls int) error {
 	}
 	defer func() { _ = ctrl.Close() }()
 	var opts []ui.Option
+	if path := os.Getenv("MEMBENCH_CLICK_DEBUG"); path != "" {
+		opts = append(opts, benchmarkFirstRowGeometry(path))
+	}
 	if threads > 0 { // hands-free: prints "scenario: done" on stderr when finished
 		opts = append(opts, ui.WithScenario(ui.Scenario{Threads: threads, ScrollsPerThread: scrolls}))
 	}

@@ -27,9 +27,11 @@ type conversationList struct {
 	// onMenu shows the context menu of a conversation at a position.
 	onMenu func(domain.Conversation, *fyne.PointEvent)
 
-	headerSlot *fyne.Container // the row slot holding the header, if any
-	rowHeight  float32         // height of a plain row, restored on item 0
-	activity   activitySink    // told when rows are bound (scrolling)
+	headerSlot           *fyne.Container         // the row slot holding the header, if any
+	rowHeight            float32                 // height of a plain row, restored on item 0
+	activity             activitySink            // told when rows are bound (scrolling)
+	firstBenchmarkRow    func(fyne.CanvasObject) // opt-in synthetic benchmark geometry only
+	benchmarkRowReported bool
 	// photos shows contact photos in rows (config.AvatarsInList); off, rows
 	// keep initials and the backend is never asked.
 	photos bool
@@ -109,6 +111,11 @@ func (l *conversationList) updateItem(id widget.ListItemID, o fyne.CanvasObject)
 	}
 	t.row.root.Show()
 	t.row.set(l.items[i], l.now())
+	if id == 0 && l.firstBenchmarkRow != nil && !l.benchmarkRowReported {
+		l.benchmarkRowReported = true
+		row := o
+		fyne.Do(func() { l.firstBenchmarkRow(row) }) // after the list lays out this row
+	}
 	if l.photos {
 		t.row.avatar.setPhoto(l.photo.photoOf(l.items[i]))
 	}

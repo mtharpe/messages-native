@@ -17,7 +17,8 @@ import (
 type Option func(*runOptions)
 
 type runOptions struct {
-	extraMenus []*fyne.Menu
+	extraMenus        []*fyne.Menu
+	firstBenchmarkRow func(fyne.CanvasObject)
 	// afterShow runs once the shell is in the window (WithScenario uses it).
 	afterShow func(*shell)
 }
@@ -38,6 +39,9 @@ func RunWith(backend view.Backend, opts ...Option) {
 	window := fyneApp.NewWindow(config.WindowTitle)
 	window.Resize(fyne.NewSize(config.WindowWidth, config.WindowHeight))
 	s := newShell(backend, fyneRunner, time.Now)
+	if o.firstBenchmarkRow != nil && s.main != nil {
+		s.main.list.firstBenchmarkRow = o.firstBenchmarkRow
+	}
 	s.attach(window, o.extraMenus...)
 	s.startIdleFlush(window)
 	window.SetOnClosed(s.close)
