@@ -2,6 +2,14 @@
 # Validate three raw synthetic workload rows before any performance verdict.
 # Source after bench-memory-proof.sh; emits no score on incomplete evidence.
 
+bench_score_method() {
+  case ${BENCH_DRIVER:-mouse} in
+    mouse) printf 'mouse-viewport-v2\n' ;;
+    programmatic) printf 'programmatic-viewport-v1\n' ;;
+    *) return 2 ;;
+  esac
+}
+
 bench_hardware_renderer() {
   local renderer=$1
   [ -n "$renderer" ] && [[ $renderer =~ ^[A-Za-z0-9.,_\(\)\ -]+$ ]] || return 1
@@ -41,7 +49,7 @@ bench_proof_score() {
   for run in 1 2 3; do
     path="$out/run$run-proof.txt"
     [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %a "$path")" = 600 ] || return 1
-    for key in proof_status:passed method_version:mouse-viewport-v2 \
+    for key in proof_status:passed "method_version:$(bench_score_method)" \
       seed_conversations:200 seed_messages_per_conversation:2000 \
       list_frame:1 open_count:10 older_ready:1 newer_ready:1 \
       older_paged:1 newer_paged:1 display_mode:current feature_flags:standard \

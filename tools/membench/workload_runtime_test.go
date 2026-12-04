@@ -154,3 +154,24 @@ func TestWorkloadRuntimeRejectsWrongControlAndNonPrivateFile(t *testing.T) {
 		t.Fatalf("failed control was not recorded privately: %q %v", data, err)
 	}
 }
+
+func TestWorkloadRuntimeProgrammaticMethodIsExplicit(t *testing.T) {
+	proofPath, controlPath := privateProofFiles(t)
+	manifest := seedManifest{Conversations: 200, MessagesPerConversation: 2000}
+	if _, err := newWorkloadRuntimeForMethod(manifest, proofPath, controlPath, "automatic"); err == nil {
+		t.Fatal("accepted an unknown or automatic driver")
+	}
+	r, err := newWorkloadRuntimeForMethod(manifest, proofPath, controlPath, programmaticMethodVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Observe(ui.BenchmarkViewportFrame{ListReady: true})
+	writeProofControl(t, controlPath, "start")
+	if !r.Observe(ui.BenchmarkViewportFrame{ListReady: true}) {
+		t.Fatal("programmatic start command failed")
+	}
+	data, err := os.ReadFile(proofPath)
+	if err != nil || !strings.Contains(string(data), "method_version="+programmaticMethodVersion) {
+		t.Fatalf("programmatic proof label missing: %q %v", data, err)
+	}
+}

@@ -21,6 +21,7 @@ From the clean candidate checkout, pin the output directory to its full commit S
 candidate_sha=$(git rev-parse HEAD)
 attempt_id=$(date -u +%Y%m%dT%H%M%SZ)
 export BENCH_DISPLAY=current
+export BENCH_DRIVER=mouse
 export BENCH_RUNS=3
 export BENCH_IDLE_SECS=600
 export BENCH_CONVS=200

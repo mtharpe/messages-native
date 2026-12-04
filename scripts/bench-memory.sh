@@ -19,6 +19,7 @@
 #   BENCH_OUT=bench-results   result directory (gitignored)
 #   BENCH_CONVS=200 BENCH_MESSAGES=2000   exact synthetic seed dimensions
 #   BENCH_ARTIFACT_ONLY=1  use BENCH_BIN without running go build
+#   BENCH_DRIVER=mouse|programmatic  explicit input driver; no fallback
 #   BENCH_BIN=/absolute/path/to/membench  prebuilt binary; required in artifact mode
 #   BENCH_CANDIDATE_SHA=<full main SHA>  clean candidate checkout and binary revision
 #   BENCH_BIN_SHA256=<64 lowercase hex>  digest recorded by the trusted artifact build
@@ -40,6 +41,7 @@ CONVS=${BENCH_CONVS:-200}
 MESSAGES=${BENCH_MESSAGES:-2000}
 BIN=${BENCH_BIN:-bin/membench}
 ARTIFACT_ONLY=${BENCH_ARTIFACT_ONLY:-0}
+DRIVER_KIND=${BENCH_DRIVER:-}
 CLICK_DIAGNOSTIC=${BENCH_CLICK_DIAGNOSTIC:-0} # private synthetic first-click metadata only
 [ "$CLICK_DIAGNOSTIC" = 0 ] || [ "$CLICK_DIAGNOSTIC" = 1 ] || { echo 'bench-memory: BENCH_CLICK_DIAGNOSTIC must be 0 or 1' >&2; exit 2; }
 if [ "$CLICK_DIAGNOSTIC" = 1 ]; then
@@ -138,7 +140,7 @@ inner() {
   export MEMBENCH_PROOF_CONTROL="$(realpath "$control_file")"
   unset MEMBENCH_CLICK_DEBUG
   CLICK_DEBUG_FILE=''
-  if [ "$CLICK_DIAGNOSTIC" = 1 ]; then
+  if [ "$DRIVER_KIND" = mouse ] && [ "$CLICK_DIAGNOSTIC" = 1 ]; then
     need identify
     click_debug_start "$OUT/run$run-click-debug.txt"
     export MEMBENCH_CLICK_DEBUG="$CLICK_DEBUG_FILE"
@@ -153,7 +155,7 @@ inner() {
   sync
   export LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-}
   t0=$(now_ms)
-  "$BIN" run -dir "$dir" >/dev/null 2>"$OUT/run$run.stderr" &
+  "$BIN" run -dir "$dir" -driver "$DRIVER_KIND" >/dev/null 2>"$OUT/run$run.stderr" &
   pid=$!; CUR_PID=$pid
 
   wid=""
@@ -177,6 +179,7 @@ inner() {
 
   sleep 5; sample "$pid"; idle0=$SAMPLE_PSS
 
+  if [ "$DRIVER_KIND" = mouse ]; then
   local X=0 Y=0 k v
   while IFS="=" read -r k v; do # X= and Y= lines of xdotool's own output, digits only
     case $k in X|Y) [[ $v =~ ^[0-9]+$ ]] && printf -v "$k" %s "$v";; esac
@@ -263,6 +266,25 @@ inner() {
   done
   proof_command "$control_file" finish
   proof_wait "$proof_file" proof_status passed || { echo 'synthetic viewport proof did not complete' >&2; return 1; }
+  else
+    local end_ms oldest_saved=0 phase status
+    end_ms=$(( $(now_ms) + 600000 ))
+    proof_command "$control_file" start
+    while :; do
+      status=$(proof_value "$proof_file" proof_status)
+      [ "$status" != failed ] || { echo 'programmatic viewport proof failed' >&2; return 1; }
+      [ "$status" != passed ] || break
+      [ "$(now_ms)" -lt "$end_ms" ] || { echo 'programmatic viewport proof timed out' >&2; return 1; }
+      kill -0 "$pid" 2>/dev/null || { echo "programmatic app exited: see $OUT/run$run.stderr" >&2; return 1; }
+      phase=$(proof_value "$proof_file" phase)
+      if [ "$phase" = newer ] && [ "$oldest_saved" = 0 ]; then
+        import -window "$wid" "$OUT/run$run-3-scrolled-to-oldest.png"
+        oldest_saved=1
+      fi
+      sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
+      sleep 0.2
+    done
+  fi
   proof_require_complete "$proof_file" || { echo 'synthetic viewport proof is incomplete' >&2; return 1; }
   [ "$(proof_process_dri_fd "$pid")" = "$dri_node" ] || { echo 'measured process lost its DRI render fd during load' >&2; return 1; }
   import -window "$wid" "$OUT/run$run-2-loaded.png"
@@ -314,7 +336,7 @@ report() {
   printf '  of which shared memory  : %6s MB\n' "$(( $(median 12 "$f") / 1024 ))"
   printf 'cache.db on disk          : %6s MB\n' "$(median 11 "$f")"
   printf 'raw median: paint=%s ms load=%s kB idle=%s kB\n' "$paint" "$load" "$idle"
-  printf 'absolute gates: %s  comparator: unavailable (new mouse-viewport-v2 baseline)\n' "$verdict"
+  printf 'absolute gates: %s  comparator: unavailable (new %s baseline)\n' "$verdict" "$METHOD_VERSION"
 }
 
 main() {
@@ -325,11 +347,18 @@ main() {
   fi
   [ "$#" -eq 0 ] || { echo 'bench-memory: unexpected argument' >&2; exit 2; }
   [ "$ARTIFACT_ONLY" = 0 ] || [ "$ARTIFACT_ONLY" = 1 ] || artifact_fail 'BENCH_ARTIFACT_ONLY must be 0 or 1'
+  case $DRIVER_KIND in
+    mouse) METHOD_VERSION=mouse-viewport-v2 ;;
+    programmatic) METHOD_VERSION=programmatic-viewport-v1 ;;
+    *) artifact_fail 'BENCH_DRIVER must explicitly be mouse or programmatic' ;;
+  esac
   [ "$ARTIFACT_ONLY" = 1 ] && [ "$MODE" = current ] && [ "$RUNS" = 3 ] &&
     [ "$IDLE_SECS" = 600 ] && [ "$THREADS" = 10 ] &&
     [ "$CONVS" = 200 ] && [ "$MESSAGES" = 2000 ] &&
-    [[ $SCROLL =~ ^[0-9]+$ ]] && (( SCROLL >= 1000 )) ||
+    { [ "$DRIVER_KIND" = programmatic ] || { [[ $SCROLL =~ ^[0-9]+$ ]] && (( SCROLL >= 1000 )); }; } ||
       artifact_fail 'accepted workload requires artifact-only, current display, 3 runs, 600s idle, 10 threads and a 200x2000 seed'
+  [ "$DRIVER_KIND" != programmatic ] || [ -z "${BENCH_SCROLL+x}" ] || artifact_fail 'programmatic driver cannot use BENCH_SCROLL'
+  [ "$DRIVER_KIND" != programmatic ] || [ "$CLICK_DIAGNOSTIC" = 0 ] || artifact_fail 'programmatic driver cannot use click input diagnostics'
   [ -z "${BENCH_PHOTOS:-}" ] && [ -z "${BENCH_LDFLAGS:-}" ] || artifact_fail 'accepted workload requires standard feature flags'
   [ "${LIBGL_ALWAYS_SOFTWARE:-0}" != 1 ] || artifact_fail 'software GL was forced'
   if [ "$ARTIFACT_ONLY" = 1 ]; then verify_artifact; fi
@@ -357,7 +386,7 @@ main() {
   chmod 0700 "$OUT"
   git check-ignore -q -- "$OUT" || artifact_fail 'BENCH_OUT must be gitignored'
   OUT=$(realpath "$OUT")
-  if [ "$CLICK_DIAGNOSTIC" = 0 ]; then
+  if [ "$DRIVER_KIND" = mouse ] && [ "$CLICK_DIAGNOSTIC" = 0 ]; then
     CLICK_DIAGNOSTIC=1
     source "$(dirname "$SELF")/bench-memory-click-debug.sh"
   fi

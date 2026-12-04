@@ -42,6 +42,9 @@ type threadView struct {
 	fullRefreshes                  int                       // full list rebuilds (tests, diagnostics)
 	activity                       activitySink              // told when rows are bound (scrolling)
 	benchmarkRows                  map[fyne.CanvasObject]int // opt-in synthetic viewport proof only
+	benchmarkPageGate              bool
+	benchmarkAllowOlder            bool
+	benchmarkAllowNewer            bool
 }
 
 // confirmFunc asks the user to confirm a risky action (title, body, button).
@@ -103,6 +106,7 @@ func (t *threadView) open(conv domain.Conversation) {
 	}
 	t.items, t.heights = nil, nil
 	t.olderRequested, t.newerRequested = false, false
+	t.benchmarkAllowOlder, t.benchmarkAllowNewer = false, false
 	t.setHeader(conv)
 	t.showPlaceholder(false)
 	t.list.Refresh()
@@ -236,15 +240,23 @@ func (t *threadView) pageIfEndVisible() {
 }
 
 func (t *threadView) requestOlder() {
+	if t.benchmarkPageGate && !t.benchmarkAllowOlder {
+		return
+	}
 	if !t.olderRequested {
 		t.olderRequested = true
+		t.benchmarkAllowOlder = false
 		t.backend.LoadOlder(t.conv.ID)
 	}
 }
 
 func (t *threadView) requestNewer() {
+	if t.benchmarkPageGate && !t.benchmarkAllowNewer {
+		return
+	}
 	if !t.newerRequested {
 		t.newerRequested = true
+		t.benchmarkAllowNewer = false
 		t.backend.LoadNewer(t.conv.ID)
 	}
 }

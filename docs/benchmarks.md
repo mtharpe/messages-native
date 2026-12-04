@@ -6,7 +6,7 @@ The idle target was 120 MB until 2026-11-30, when the user kept colour emoji and
 stock Fyne (#25); 120 MB idle is now a stretch goal that needs a Fyne patch.
 Rows below dated before that keep the verdict against 120 MB they were written with.
 
-The current Linux acceptance method is specified in [linux-gpu-rebench-plan.md](linux-gpu-rebench-plan.md). `make bench-memory` requires a clean exact-main checkout, a trusted prebuilt artifact and separate approval for the real-GPU run. `make bench-memory-quick` runs non-GPU scoring fixtures; it does not produce a performance row. The historical measurements below used earlier workloads and do not score the new method.
+The retained mouse method is specified in [linux-gpu-rebench-plan.md](linux-gpu-rebench-plan.md); the chosen next programmatic method is specified in [linux-gpu-programmatic-plan.md](linux-gpu-programmatic-plan.md). `make bench-memory` requires an explicit `BENCH_DRIVER`, a clean exact-main checkout, a trusted prebuilt artifact and separate approval for a real-GPU run. `make bench-memory-quick` runs non-GPU scoring fixtures; it does not produce a performance row. The historical measurements below used earlier workloads and do not score either new method.
 
 ## What is measured
 

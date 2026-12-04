@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"fyne.io/fyne/v2"
+
 	"messages-native/internal/cache"
 	"messages-native/internal/config"
 	"messages-native/internal/domain"
@@ -56,6 +58,7 @@ func main() {
 	threads := fs.Int("threads", 0, "run: open this many threads by themselves, scrolling each (0: no scenario, drive it with input)")
 	scrolls := fs.Int("scrolls", 4, "run: scrolls to the top per thread (with -threads)")
 	photos := fs.Bool("photos", false, "seed: also store one synthetic contact photo per conversation (#21)")
+	driver := fs.String("driver", "mouse", "run: explicit mouse or programmatic viewport driver")
 	_ = fs.Parse(os.Args[2:])
 	if *dir == "" {
 		usage()
@@ -65,7 +68,7 @@ func main() {
 	case "seed":
 		err = seed(*dir, *convs, *perConv, *photos)
 	case "run":
-		err = run(*dir, *threads, *scrolls)
+		err = run(*dir, *threads, *scrolls, *driver)
 	default:
 		usage()
 	}
@@ -159,7 +162,13 @@ func message(convID string, c, m int, now time.Time) domain.Message {
 	}
 }
 
-func run(dir string, threads, scrolls int) error {
+func run(dir string, threads, scrolls int, driver string) error {
+	if driver != "mouse" && driver != "programmatic" {
+		return fmt.Errorf("unknown synthetic benchmark driver")
+	}
+	if driver == "programmatic" && (threads != 0 || os.Getenv("MEMBENCH_PROOF_FILE") == "" || os.Getenv("MEMBENCH_PROOF_CONTROL") == "") {
+		return fmt.Errorf("programmatic driver requires private viewport proof and no legacy scenario")
+	}
 	if _, err := readSeedManifest(dir); err != nil {
 		return fmt.Errorf("%s is not a completed membench seed: %w", dir, err)
 	}
@@ -178,11 +187,24 @@ func run(dir string, threads, scrolls int) error {
 		if err != nil {
 			return err
 		}
-		proof, err := newWorkloadRuntime(manifest, path, os.Getenv("MEMBENCH_PROOF_CONTROL"))
+		method := mouseMethodVersion
+		if driver == "programmatic" {
+			method = programmaticMethodVersion
+		}
+		proof, err := newWorkloadRuntimeForMethod(manifest, path, os.Getenv("MEMBENCH_PROOF_CONTROL"), method)
 		if err != nil {
 			return err
 		}
 		opts = append(opts, ui.WithBenchmarkViewportObserver(proof.NeedsFrame, proof.Observe))
+		if driver == "programmatic" {
+			controlPath := os.Getenv("MEMBENCH_PROOF_CONTROL")
+			opts = append(opts, ui.WithBenchmarkProgrammaticActions(func(actions *ui.BenchmarkProgrammaticActions) {
+				if err := runProgrammaticViewport(path, controlPath, actions); err != nil {
+					fmt.Fprintln(os.Stderr, "membench: programmatic driver:", err)
+					fyne.Do(func() { fyne.CurrentApp().Quit() })
+				}
+			}))
+		}
 	}
 	if threads > 0 { // hands-free: prints "scenario: done" on stderr when finished
 		opts = append(opts, ui.WithScenario(ui.Scenario{Threads: threads, ScrollsPerThread: scrolls}))

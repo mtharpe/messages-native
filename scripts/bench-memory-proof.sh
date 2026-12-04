@@ -68,7 +68,7 @@ proof_value() {
 proof_command() {
   local path=$1 command=$2 tmp
   case $command in
-    open=[0-9]|older|newer|finish) ;;
+    start|open=[0-9]|older|newer|finish) ;;
     pulse=*) [[ ${command#pulse=} =~ ^[1-9][0-9]*$ ]] || return 2 ;;
     *) return 2 ;;
   esac

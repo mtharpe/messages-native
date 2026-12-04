@@ -25,12 +25,16 @@ type BenchmarkViewportFrame struct {
 	WindowMessageCount int
 	WindowMessageIDs   []string
 	ListReady          bool
+	BoundRows          int
+	CanvasRows         int
+	ViewportHeight     int
 }
 
 // benchmarkViewport reports only rendered message holders intersecting the
 // thread's actual viewport. Call it after a successful canvas Capture.
 func (t *threadView) benchmarkViewport(window fyne.Window) BenchmarkViewportFrame {
-	frame := BenchmarkViewportFrame{ConversationID: t.conv.ID}
+	frame := BenchmarkViewportFrame{ConversationID: t.conv.ID,
+		BoundRows: len(t.benchmarkRows), ViewportHeight: int(t.list.Size().Height)}
 	if t.benchmarkRows == nil || t.conv.ID == "" || t.list.Size().Height <= 0 {
 		return frame
 	}
@@ -53,6 +57,9 @@ func (t *threadView) benchmarkViewport(window fyne.Window) BenchmarkViewportFram
 	viewport := driver.AbsolutePositionForObject(t.list)
 	viewSize := t.list.Size()
 	for object, id := range t.benchmarkRows {
+		if driver.CanvasForObject(object) == window.Canvas() {
+			frame.CanvasRows++
+		}
 		if id < 0 || id >= len(t.items) || t.items[id].kind != itemMessage || !object.Visible() ||
 			driver.CanvasForObject(object) != window.Canvas() {
 			continue
@@ -130,6 +137,10 @@ func sampleBenchmarkFrames(shell *shell, window fyne.Window, needsFrame func() b
 			if !refreshed {
 				shell.root.Refresh()
 				refreshed = true
+			}
+			if shell.main != nil && shell.main.thread.convID() != "" &&
+				len(shell.main.thread.items) > 0 && len(shell.main.thread.benchmarkRows) == 0 {
+				shell.main.thread.list.Refresh() // bind the new thread before capture
 			}
 			if shell.main == nil || window.Canvas().Capture() == nil {
 				return

@@ -10,25 +10,48 @@ import (
 	"messages-native/internal/ui"
 )
 
-const benchmarkMethodVersion = "mouse-viewport-v2"
+const (
+	mouseMethodVersion        = "mouse-viewport-v2"
+	programmaticMethodVersion = "programmatic-viewport-v1"
+)
 
 // workloadRuntime reads only private synthetic phase commands and writes only
 // ordinals/counts. It never records names, text or full conversation IDs.
 type workloadRuntime struct {
-	proof        *workloadProof
-	proofPath    string
-	controlPath  string
-	lastCommand  string
-	lastRecord   string
-	listReady    bool
-	waitingFrame bool
-	nextPulse    int
-	pulseBefore  int
-	status       string
-	reason       string
+	proof           *workloadProof
+	methodVersion   string
+	proofPath       string
+	controlPath     string
+	lastCommand     string
+	lastRecord      string
+	listReady       bool
+	frameConv       int
+	frameWindow     int
+	frameVisible    int
+	frameVisibleMin int
+	frameVisibleMax int
+	frameBound      int
+	frameCanvas     int
+	frameViewport   int
+	frameOldest     int
+	frameNewest     int
+	acceptedOldest  int
+	acceptedNewest  int
+	waitingFrame    bool
+	nextPulse       int
+	pulseBefore     int
+	status          string
+	reason          string
 }
 
 func newWorkloadRuntime(manifest seedManifest, proofPath, controlPath string) (*workloadRuntime, error) {
+	return newWorkloadRuntimeForMethod(manifest, proofPath, controlPath, mouseMethodVersion)
+}
+
+func newWorkloadRuntimeForMethod(manifest seedManifest, proofPath, controlPath, method string) (*workloadRuntime, error) {
+	if method != mouseMethodVersion && method != programmaticMethodVersion {
+		return nil, errWorkloadProof
+	}
 	p, err := newWorkloadProof(manifest)
 	if err != nil {
 		return nil, err
@@ -39,7 +62,8 @@ func newWorkloadRuntime(manifest seedManifest, proofPath, controlPath string) (*
 		!privateRegularFile(proofPath) || !privateRegularFile(controlPath) {
 		return nil, errWorkloadProof
 	}
-	r := &workloadRuntime{proof: p, proofPath: proofPath, controlPath: controlPath, status: "waiting", nextPulse: 1}
+	r := &workloadRuntime{proof: p, methodVersion: method, proofPath: proofPath, controlPath: controlPath, status: "waiting", nextPulse: 1,
+		frameConv: -1, frameOldest: -1, frameNewest: -1, frameVisibleMin: -1, frameVisibleMax: -1}
 	if err := r.writeRecord(); err != nil {
 		return nil, err
 	}
@@ -87,6 +111,39 @@ func (r *workloadRuntime) Observe(frame ui.BenchmarkViewportFrame) bool {
 	if frame.ListReady {
 		r.listReady = true
 	}
+	r.frameConv = -1
+	if strings.HasPrefix(frame.ConversationID, "bench-conv-") && len(frame.ConversationID) == len("bench-conv-000") {
+		if index, err := strconv.Atoi(strings.TrimPrefix(frame.ConversationID, "bench-conv-")); err == nil &&
+			fmt.Sprintf("bench-conv-%03d", index) == frame.ConversationID && index < 200 {
+			r.frameConv = index
+		}
+	}
+	r.frameWindow = frame.WindowMessageCount
+	r.frameVisible = len(frame.VisibleMessageIDs)
+	r.frameVisibleMin, r.frameVisibleMax = -1, -1
+	for _, id := range frame.VisibleMessageIDs {
+		ordinal, err := parseSyntheticOrdinal(frame.ConversationID, id)
+		if err != nil {
+			continue // proof.Observe rejects malformed IDs below
+		}
+		if r.frameVisibleMin < 0 || ordinal < r.frameVisibleMin {
+			r.frameVisibleMin = ordinal
+		}
+		if ordinal > r.frameVisibleMax {
+			r.frameVisibleMax = ordinal
+		}
+	}
+	r.frameBound, r.frameCanvas, r.frameViewport = frame.BoundRows, frame.CanvasRows, frame.ViewportHeight
+	r.frameOldest, r.frameNewest = -1, -1
+	if frame.ConversationID != "" {
+		if ordinal, err := parseSyntheticOrdinal(frame.ConversationID, frame.WindowOldestID); err == nil {
+			r.frameOldest = ordinal
+		}
+		if ordinal, err := parseSyntheticOrdinal(frame.ConversationID, frame.WindowNewestID); err == nil {
+			r.frameNewest = ordinal
+		}
+	}
+	r.acceptedOldest, r.acceptedNewest = r.proof.previousWindowOldest, r.proof.previousWindowNewest
 	command, err := os.ReadFile(r.controlPath)
 	if err != nil || len(command) > 32 {
 		r.fail("control_unreadable")
@@ -129,6 +186,9 @@ func (r *workloadRuntime) Observe(frame ui.BenchmarkViewportFrame) bool {
 func (r *workloadRuntime) applyCommand(cmd string) bool {
 	if cmd == "" {
 		return true
+	}
+	if cmd == "start" {
+		return r.methodVersion == programmaticMethodVersion && r.listReady && r.proof.phase == proofOpening
 	}
 	if strings.HasPrefix(cmd, "open=") {
 		if !r.listReady {
@@ -196,7 +256,13 @@ func (r *workloadRuntime) record() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "proof_status=%s\nphase=%s\nmethod_version=%s\nseed_conversations=200\nseed_messages_per_conversation=2000\nlist_frame=%d\nopen_count=%d\n",
-		r.status, p.Phase(), benchmarkMethodVersion, list, p.OpenCount())
+		r.status, p.Phase(), r.methodVersion, list, p.OpenCount())
+	fmt.Fprintf(&b, "frame_conversation_ordinal=%d\nframe_window_count=%d\nframe_visible_count=%d\nframe_bound_rows=%d\nframe_canvas_rows=%d\nframe_viewport_height=%d\n",
+		r.frameConv, r.frameWindow, r.frameVisible, r.frameBound, r.frameCanvas, r.frameViewport)
+	fmt.Fprintf(&b, "frame_oldest_ordinal=%d\nframe_newest_ordinal=%d\naccepted_oldest_ordinal=%d\naccepted_newest_ordinal=%d\n",
+		r.frameOldest, r.frameNewest, r.acceptedOldest, r.acceptedNewest)
+	fmt.Fprintf(&b, "frame_visible_min_ordinal=%d\nframe_visible_max_ordinal=%d\n", r.frameVisibleMin, r.frameVisibleMax)
+	fmt.Fprintf(&b, "pulse_index=%d\n", r.nextPulse-1)
 	for i := 0; i < p.OpenCount(); i++ {
 		fmt.Fprintf(&b, "selection_index_%d=%d\nopen_ordinal_%d=%d\n", i, i, i, p.openOrdinals[i])
 	}

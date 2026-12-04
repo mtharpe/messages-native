@@ -73,6 +73,19 @@ for run in 1 2 3; do
   printf '%d\t100\t1000\t1\t1\t153600\t143360\t1\t1\t1\t1\t1\n' "$run" >>"$results"
 done
 bench_proof_score "$results" "$out"
+export BENCH_DRIVER=programmatic
+if bench_proof_score "$results" "$out" >/dev/null 2>&1; then
+  echo 'mixed mouse proof into programmatic score' >&2
+  exit 1
+fi
+for run in 1 2 3; do
+  sed -i 's/method_version=mouse-viewport-v2/method_version=programmatic-viewport-v1/' "$out/run$run-proof.txt"
+done
+bench_proof_score "$results" "$out"
+for run in 1 2 3; do
+  sed -i 's/method_version=programmatic-viewport-v1/method_version=mouse-viewport-v2/' "$out/run$run-proof.txt"
+done
+export BENCH_DRIVER=mouse
 [ "$(bench_absolute_verdict "$results")" = pass ] || { echo 'exact raw limits failed' >&2; exit 1; }
 sed -i '2s/1000/1001/' "$results"
 [ "$(bench_absolute_verdict "$results")" = pass ] || { echo 'one over-limit row changed median' >&2; exit 1; }
