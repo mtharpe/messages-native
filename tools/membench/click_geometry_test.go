@@ -32,3 +32,16 @@ func TestAppendPrivateClickTraceRequiresPrivateRegularFile(t *testing.T) {
 		t.Fatalf("symlink target was changed: %q %v", got, err)
 	}
 }
+
+func TestSyntheticClickDebugName(t *testing.T) {
+	for _, name := range []string{"run1-click-debug.txt", "run2-click-debug.txt", "run3-click-debug.txt"} {
+		if !syntheticClickDebugName(name) {
+			t.Fatalf("valid synthetic debug name rejected: %q", name)
+		}
+	}
+	for _, name := range []string{"click-debug.txt", "run0-click-debug.txt", "runx-click-debug.txt", "run1-click-debug.txt.bak"} {
+		if syntheticClickDebugName(name) {
+			t.Fatalf("invalid synthetic debug name accepted: %q", name)
+		}
+	}
+}

@@ -4,6 +4,9 @@
 
 CLICK_DEBUG_ROW_POLL_STEPS=20
 CLICK_DEBUG_ROW_POLL_DELAY=0.05 # at most one second after the existing paint wait
+CLICK_DEBUG_POINTER_POLL_STEPS=10
+CLICK_DEBUG_POINTER_POLL_DELAY=0.02 # at most 200 ms for X11 motion delivery
+CLICK_DEBUG_POINTER_TOLERANCE=1
 
 click_debug_start() {
   local path=$1 repo_root resolved_dir
@@ -33,6 +36,74 @@ click_debug_wait_row_bounds() {
     sleep "$CLICK_DEBUG_ROW_POLL_DELAY"
   done
   return 0 # map records missing rather than inventing row bounds
+}
+
+# In diagnostic mode, keep the original root target and verify pointer
+# delivery before every xdotool click invocation (rows and wheel bursts).
+click_debug_guard_input() {
+  local phase=$1 wid=$2 target_x=$3 target_y=$4 button=$5 repeat=$6 delay=$7
+  local step key value pointer_x='' pointer_y='' pointer_window=''
+  local client_x client_y row_x row_y row_w row_h
+  case $phase in first_row|list_row|list_wheel|thread_wheel) ;; *) return 2 ;; esac
+  [[ $wid =~ ^[0-9]+$ && $target_x =~ ^-?[0-9]+$ && $target_y =~ ^-?[0-9]+$ &&
+     $button =~ ^[145]$ && $repeat =~ ^[0-9]+$ && $delay =~ ^[0-9]+$ ]] || return 2
+  (( repeat > 0 )) || return 2
+  printf 'input_phase=%s\n' "$phase" >>"$CLICK_DEBUG_FILE"
+  if ! xdotool mousemove "$target_x" "$target_y"; then
+    printf 'pointer_delivery_status=move_error\n' >>"$CLICK_DEBUG_FILE"
+    return 1
+  fi
+  for ((step=0; step<CLICK_DEBUG_POINTER_POLL_STEPS; step++)); do
+    pointer_x=''; pointer_y=''; pointer_window=''
+    while IFS='=' read -r key value; do
+      [[ $value =~ ^-?[0-9]+$ ]] || continue
+      case $key in
+        X) pointer_x=$value ;;
+        Y) pointer_y=$value ;;
+        WINDOW) pointer_window=$value ;;
+      esac
+    done < <(xdotool getmouselocation --shell 2>/dev/null || true)
+    if [[ $pointer_x =~ ^-?[0-9]+$ && $pointer_y =~ ^-?[0-9]+$ && $pointer_window == "$wid" ]] &&
+       (( pointer_x >= target_x - CLICK_DEBUG_POINTER_TOLERANCE && pointer_x <= target_x + CLICK_DEBUG_POINTER_TOLERANCE &&
+          pointer_y >= target_y - CLICK_DEBUG_POINTER_TOLERANCE && pointer_y <= target_y + CLICK_DEBUG_POINTER_TOLERANCE )); then
+      break
+    fi
+    sleep "$CLICK_DEBUG_POINTER_POLL_DELAY"
+  done
+  if [[ $pointer_x =~ ^-?[0-9]+$ ]]; then printf 'delivery_pointer_x=%s\n' "$pointer_x" >>"$CLICK_DEBUG_FILE"; fi
+  if [[ $pointer_y =~ ^-?[0-9]+$ ]]; then printf 'delivery_pointer_y=%s\n' "$pointer_y" >>"$CLICK_DEBUG_FILE"; fi
+  if [[ $pointer_window =~ ^[0-9]+$ ]]; then printf 'delivery_pointer_window=%s\n' "$pointer_window" >>"$CLICK_DEBUG_FILE"; fi
+  if [[ $pointer_window != "$wid" || ! $pointer_x =~ ^-?[0-9]+$ || ! $pointer_y =~ ^-?[0-9]+$ ]] ||
+     (( pointer_x < target_x - CLICK_DEBUG_POINTER_TOLERANCE || pointer_x > target_x + CLICK_DEBUG_POINTER_TOLERANCE ||
+        pointer_y < target_y - CLICK_DEBUG_POINTER_TOLERANCE || pointer_y > target_y + CLICK_DEBUG_POINTER_TOLERANCE )); then
+    printf 'pointer_delivery_status=stale\n' >>"$CLICK_DEBUG_FILE"
+    return 1
+  fi
+  if [ "$phase" = first_row ]; then
+    client_x=$(click_debug_value before_client_x)
+    client_y=$(click_debug_value before_client_y)
+    row_x=$(click_debug_value row_client_x); row_y=$(click_debug_value row_client_y)
+    row_w=$(click_debug_value row_client_width); row_h=$(click_debug_value row_client_height)
+    if [[ ! $client_x =~ ^-?[0-9]+$ || ! $client_y =~ ^-?[0-9]+$ ||
+          ! $row_x =~ ^-?[0-9]+([.][0-9]+)?$ || ! $row_y =~ ^-?[0-9]+([.][0-9]+)?$ ||
+          ! $row_w =~ ^[0-9]+([.][0-9]+)?$ || ! $row_h =~ ^[0-9]+([.][0-9]+)?$ ]] ||
+       ! awk -v px="$pointer_x" -v py="$pointer_y" -v x="$client_x" -v y="$client_y" \
+         -v rx="$row_x" -v ry="$row_y" -v rw="$row_w" -v rh="$row_h" 'BEGIN { exit !(px >= x+rx && px < x+rx+rw && py >= y+ry && py < y+ry+rh) }'; then
+      printf 'pointer_delivery_status=outside_first_row\n' >>"$CLICK_DEBUG_FILE"
+      return 1
+    fi
+  fi
+  if [ "$repeat" -eq 1 ]; then
+    xdotool click "$button" || { printf 'pointer_delivery_status=click_error\n' >>"$CLICK_DEBUG_FILE"; return 1; }
+  elif ! xdotool click --repeat "$repeat" --delay "$delay" "$button"; then
+    printf 'pointer_delivery_status=click_error\n' >>"$CLICK_DEBUG_FILE"
+    return 1
+  fi
+  printf 'pointer_delivery_status=clicked\n' >>"$CLICK_DEBUG_FILE"
+}
+
+click_debug_guard_first_click() {
+  click_debug_guard_input first_row "$1" "$2" "$3" 1 1 0
 }
 
 click_debug_snapshot() {

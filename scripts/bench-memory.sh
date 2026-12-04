@@ -132,9 +132,9 @@ inner() {
   local run=$1 dir pid wid t0 t_map t_paint peak=0 cur
   unset MEMBENCH_CLICK_DEBUG
   CLICK_DEBUG_FILE=''
-  if [ "$CLICK_DIAGNOSTIC" = 1 ] && [ "$run" -eq 1 ]; then
+  if [ "$CLICK_DIAGNOSTIC" = 1 ]; then
     need identify
-    click_debug_start "$OUT/run1-click-debug.txt"
+    click_debug_start "$OUT/run$run-click-debug.txt"
     export MEMBENCH_CLICK_DEBUG="$CLICK_DEBUG_FILE"
   fi
   dir=$(mktemp -d "${TMPDIR:-/tmp}/membench-XXXXXX"); chmod 700 "$dir"
@@ -173,15 +173,34 @@ inner() {
     click_debug_snapshot before "$wid"
     click_debug_map "$OUT/run$run-1-painted.png" "$((X + LIST_X))" "$((Y + FIRST_ROW_Y))" "$LIST_X" "$FIRST_ROW_Y"
   fi
-  local i y
+  local i y phase
   for i in $(seq 0 $((THREADS - 1))); do
     if [ "$i" -lt "$VISIBLE_ROWS" ]; then
       y=$((Y + FIRST_ROW_Y + i * ROW_STEP))
     else # scroll the list, then open the row under the same pixel (a new thread each time)
-      xdotool mousemove $((X + LIST_X)) $((Y + FIRST_ROW_Y + 2 * ROW_STEP)) click --repeat "$LIST_WHEEL" --delay 20 5
+      if [ -n "$CLICK_DEBUG_FILE" ]; then
+        if ! click_debug_guard_input list_wheel "$wid" "$((X + LIST_X))" "$((Y + FIRST_ROW_Y + 2 * ROW_STEP))" 5 "$LIST_WHEEL" 20; then
+          import -window "$wid" "$OUT/run$run-input-failed.png"
+          echo "list wheel pointer did not reach the synthetic window: see $CLICK_DEBUG_FILE" >&2
+          return 1
+        fi
+      else
+        xdotool mousemove $((X + LIST_X)) $((Y + FIRST_ROW_Y + 2 * ROW_STEP)) click --repeat "$LIST_WHEEL" --delay 20 5
+      fi
       y=$((Y + FIRST_ROW_Y + 2 * ROW_STEP))
     fi
-    xdotool mousemove $((X + LIST_X)) "$y" click 1
+    if [ -n "$CLICK_DEBUG_FILE" ]; then
+      phase=list_row
+      [ "$i" -eq 0 ] && phase=first_row
+      if ! click_debug_guard_input "$phase" "$wid" "$((X + LIST_X))" "$y" 1 1 0; then
+        click_debug_snapshot after "$wid"
+        import -window "$wid" "$OUT/run$run-input-failed.png"
+        echo "row click pointer did not reach the synthetic window: see $CLICK_DEBUG_FILE" >&2
+        return 1
+      fi
+    else
+      xdotool mousemove $((X + LIST_X)) "$y" click 1
+    fi
     sleep 0.4
     if [ "$i" -eq 0 ] && [ -n "$CLICK_DEBUG_FILE" ]; then
       click_debug_snapshot after "$wid"
@@ -197,11 +216,22 @@ inner() {
     fi
     sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
   done
-  xdotool mousemove $((X + THREAD_X)) $((Y + THREAD_Y))
+  if [ -z "$CLICK_DEBUG_FILE" ]; then
+    xdotool mousemove $((X + THREAD_X)) $((Y + THREAD_Y))
+  fi
   for dirn in 4 5; do # 4 = wheel up (older messages), 5 = wheel down
     local left=$SCROLL
     while [ "$left" -gt 0 ]; do
-      xdotool click --repeat 100 --delay 2 "$dirn"; left=$((left - 100))
+      if [ -n "$CLICK_DEBUG_FILE" ]; then
+        if ! click_debug_guard_input thread_wheel "$wid" "$((X + THREAD_X))" "$((Y + THREAD_Y))" "$dirn" 100 2; then
+          import -window "$wid" "$OUT/run$run-input-failed.png"
+          echo "thread wheel pointer did not reach the synthetic window: see $CLICK_DEBUG_FILE" >&2
+          return 1
+        fi
+      else
+        xdotool click --repeat 100 --delay 2 "$dirn"
+      fi
+      left=$((left - 100))
       sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
     done
     [ "$dirn" = 4 ] && import -window "$wid" "$OUT/run$run-3-scrolled-to-oldest.png"

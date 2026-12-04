@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -21,12 +23,20 @@ const (
 // row into the private click-debug file created by bench-memory.sh.
 func benchmarkFirstRowGeometry(path string) ui.Option {
 	return ui.WithBenchmarkFirstRow(func(row fyne.CanvasObject) {
-		if filepath.Base(path) != "run1-click-debug.txt" || row == nil {
+		if !syntheticClickDebugName(filepath.Base(path)) || row == nil {
 			return
 		}
 		appendPrivateClickTrace(path, "ui_hook_status=callback\n")
 		go captureBenchmarkRow(path, row)
 	})
+}
+
+func syntheticClickDebugName(name string) bool {
+	if !strings.HasPrefix(name, "run") || !strings.HasSuffix(name, "-click-debug.txt") {
+		return false
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "run"), "-click-debug.txt"))
+	return err == nil && n > 0
 }
 
 func captureBenchmarkRow(path string, row fyne.CanvasObject) {

@@ -12,13 +12,24 @@ cat >"$FIXTURE_DIR/tools/xdotool" <<'STUB'
 #!/bin/sh
 case "$1" in
   getwindowgeometry) printf 'X=100\nY=200\nWIDTH=960\nHEIGHT=640\nSCREEN=0\nSECRET=not-for-log\n' ;;
-  getmouselocation) printf 'X=250\nY=290\nSCREEN=0\nWINDOW=42\n' ;;
+  getmouselocation)
+    if [ "${TEST_POINTER_STALE:-0}" = 1 ]; then
+      printf 'X=1692\nY=1202\nSCREEN=0\nWINDOW=99\n'
+    else
+      printf 'X=250\nY=290\nSCREEN=0\nWINDOW=42\n'
+    fi ;;
+  mousemove) : ;;
+  click) printf 'click\n' >>"$TEST_CLICK_TRACE" ;;
   getwindowfocus|getactivewindow) printf '42\n' ;;
 esac
 STUB
 cat >"$FIXTURE_DIR/tools/xwininfo" <<'STUB'
 #!/bin/sh
-printf 'Absolute upper-left X: 100\nAbsolute upper-left Y: 200\nPrivate title: do not log\n'
+if [ "${TEST_CLIENT_OFFSET:-0}" = 1 ]; then
+  printf 'Absolute upper-left X: 100\nAbsolute upper-left Y: 300\nPrivate title: do not log\n'
+else
+  printf 'Absolute upper-left X: 100\nAbsolute upper-left Y: 200\nPrivate title: do not log\n'
+fi
 STUB
 cat >"$FIXTURE_DIR/tools/xprop" <<'STUB'
 #!/bin/sh
@@ -36,6 +47,8 @@ chmod 700 "$FIXTURE_DIR/tools/"*
 
 cd "$FIXTURE_DIR/repo"
 export PATH="$FIXTURE_DIR/tools:$PATH"
+export TEST_CLICK_TRACE="$FIXTURE_DIR/clicks"
+: >"$TEST_CLICK_TRACE"
 source "$SOURCE"
 debug=bench-results/probe/run1-click-debug.txt
 click_debug_start "$debug"
@@ -81,6 +94,35 @@ click_debug_snapshot before 42
 click_debug_map "$FIXTURE_DIR/painted.png" 250 290 150 90
 wait
 grep -Fxq 'row_bounds_status=fyne_benchmark' "$delayed"
+
+CLICK_DEBUG_FILE=$(realpath "$debug")
+click_debug_guard_first_click 42 250 290
+[ "$(wc -l <"$TEST_CLICK_TRACE")" -eq 1 ] || { echo 'valid pointer did not click once' >&2; exit 1; }
+click_debug_guard_input list_wheel 42 250 290 5 4 20
+[ "$(wc -l <"$TEST_CLICK_TRACE")" -eq 2 ] || { echo 'valid list wheel burst did not click once' >&2; exit 1; }
+if TEST_POINTER_STALE=1 click_debug_guard_first_click 42 250 290; then
+  echo 'stale pointer was allowed to click' >&2; exit 1
+fi
+if TEST_POINTER_STALE=1 click_debug_guard_input list_row 42 250 290 1 1 0; then
+  echo 'later row clicked with a stale pointer' >&2; exit 1
+fi
+if TEST_POINTER_STALE=1 click_debug_guard_input thread_wheel 42 250 290 4 100 2; then
+  echo 'thread wheel clicked with a stale pointer' >&2; exit 1
+fi
+[ "$(wc -l <"$TEST_CLICK_TRACE")" -eq 2 ] || { echo 'stale pointer clicked another window' >&2; exit 1; }
+grep -Fxq 'pointer_delivery_status=stale' "$debug"
+
+offset=bench-results/probe/client-offset/run1-click-debug.txt
+mkdir -p "$(dirname "$offset")"
+click_debug_start "$offset"
+printf 'ui_bounds_status=ready\nui_first_row_x=4.00\nui_first_row_y=40.00\nui_first_row_width=320.00\nui_first_row_height=78.00\nui_scale=1.00\n' >>"$offset"
+TEST_CLIENT_OFFSET=1 click_debug_snapshot before 42
+SCREENSHOT_SHAPE=ambiguous click_debug_map "$FIXTURE_DIR/painted.png" 250 290 150 90
+if TEST_CLIENT_OFFSET=1 click_debug_guard_first_click 42 250 290; then
+  echo 'wrong window origin allowed a click outside the real client row' >&2; exit 1
+fi
+[ "$(wc -l <"$TEST_CLICK_TRACE")" -eq 2 ] || { echo 'client-offset case clicked another area' >&2; exit 1; }
+grep -Fxq 'pointer_delivery_status=outside_first_row' "$offset"
 
 mkdir -p "$FIXTURE_DIR/outside"
 ln -s "$FIXTURE_DIR/outside" bench-results/escape
