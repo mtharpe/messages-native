@@ -6,11 +6,7 @@ The idle target was 120 MB until 2026-11-30, when the user kept colour emoji and
 stock Fyne (#25); 120 MB idle is now a stretch goal that needs a Fyne patch.
 Rows below dated before that keep the verdict against 120 MB they were written with.
 
-Run it: `make bench-memory` (3 runs, 10 min idle, about 40 min) or
-`make bench-memory-quick` (1 run, 30 s). Needs `xdotool`, ImageMagick and
-`xvfb-run` (in the `claude` distrobox: `sudo dnf install xdotool xwininfo`).
-Output lands in `bench-results/` (gitignored): `report.txt`, `results.tsv` and
-three screenshots per run (painted, scrolled to oldest, loaded).
+The current Linux acceptance method is specified in [linux-gpu-rebench-plan.md](linux-gpu-rebench-plan.md). `make bench-memory` requires a clean exact-main checkout, a trusted prebuilt artifact and separate approval for the real-GPU run. `make bench-memory-quick` runs non-GPU scoring fixtures; it does not produce a performance row. The historical measurements below used earlier workloads and do not score the new method.
 
 ## What is measured
 
@@ -19,16 +15,15 @@ three screenshots per run (painted, scrolled to oldest, loaded).
   real `app.Controller`, already paired to the fake Messenger. This is a warm
   start from the cache. App code is not modified.
 - PSS comes from `/proc/<pid>/smaps_rollup` (also anonymous / file-backed split).
-- Load: open 10 threads (6 visible rows, then the list is wheel-scrolled), then
-  4,000 wheel clicks up (about 1,100 messages, down to the oldest cached) and
-  4,000 back down, driven with `xdotool`.
-- First paint = from `exec` until the window holds 100 or more unique colours
-  (polled every 20 ms with ImageMagick `import`), so its resolution is about 30 ms.
+- Current load proof: open 10 exact synthetic threads, confirm each rendered
+  viewport, then observe at least 1,000 distinct visible message ordinals
+  in each direction in the last thread. Wheel controls are not counted as work.
+- First paint = from `exec` until both the window screenshot colour heuristic
+  and a completed synthetic list frame are observed.
 - Median of 3 runs.
-- Guard: the run fails (and saves `run<N>-click-failed.png`) if the first click
-  does not open a thread, so a broken UI cannot produce load numbers. The
-  harness refuses a directory not created by `membench seed`, because its fixed
-  key would make the app wipe a real cache.
+- Guard: the run emits a raw row only after all thread, traversal, settled
+  load and 600-second idle proof passes. The harness refuses a directory not
+  created by `membench seed`, because its fixed key could wipe a real cache.
 - The polling loops (window search every 20 ms, ImageMagick capture every
   50 ms) use some CPU during the cold-start interval, so first-paint figures are
   an upper bound by a few ms.

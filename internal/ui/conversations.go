@@ -32,6 +32,7 @@ type conversationList struct {
 	activity             activitySink            // told when rows are bound (scrolling)
 	firstBenchmarkRow    func(fyne.CanvasObject) // opt-in synthetic benchmark geometry only
 	benchmarkRowReported bool
+	benchmarkRows        map[fyne.CanvasObject]int // opt-in completed-list proof only
 	// photos shows contact photos in rows (config.AvatarsInList); off, rows
 	// keep initials and the backend is never asked.
 	photos bool
@@ -91,6 +92,9 @@ func (l *conversationList) createItem() fyne.CanvasObject {
 
 func (l *conversationList) updateItem(id widget.ListItemID, o fyne.CanvasObject) {
 	l.activity.note()
+	if l.benchmarkRows != nil {
+		delete(l.benchmarkRows, o)
+	}
 	t, ok := holderRow[*convTemplate](o)
 	if !ok {
 		return
@@ -111,6 +115,9 @@ func (l *conversationList) updateItem(id widget.ListItemID, o fyne.CanvasObject)
 	}
 	t.row.root.Show()
 	t.row.set(l.items[i], l.now())
+	if l.benchmarkRows != nil {
+		l.benchmarkRows[o] = id
+	}
 	if id == 0 && l.firstBenchmarkRow != nil && !l.benchmarkRowReported {
 		l.benchmarkRowReported = true
 		row := o
@@ -154,6 +161,9 @@ func (l *conversationList) selectedIndex(id widget.ListItemID) {
 // conversation when the order changes.
 func (l *conversationList) update(convs, pins []domain.Conversation, open string) {
 	l.header.update(pins, open)
+	if l.benchmarkRows != nil {
+		clear(l.benchmarkRows)
+	}
 	l.items = withoutPinned(convs, pins)
 	l.empty.Hidden = len(convs) > 0
 	headerHeight := l.rowHeight

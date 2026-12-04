@@ -1,6 +1,6 @@
 # Linux real-GPU rebench plan (#25)
 
-**Status:** method draft only; no benchmark has been run. The candidate must be a clean, full-SHA checkout of `main` after the relevant security/release changes. At drafting time, remote `main` is `518fec58788581f3315d32826094fe222da2feb2`; the shared local checkout is dirty and behind it, so it is not a valid candidate tree.
+**Status:** observable workload implementation under review; no measurement under this method has been run. The candidate must be a clean, full-SHA checkout of `main` after the relevant security/release changes. The shared local checkout is dirty and is not a valid candidate tree.
 
 ## Accepted gates
 
@@ -9,7 +9,7 @@
 - First paint from process start over the seeded cache: at most **1,000 ms**.
 - **120 MiB idle is a stretch goal**, not a release gate.
 
-The 2026-11-29 real-GPU medians of 144 MiB loaded / 137 MiB idle are from an older, uncommitted tree. They are historical context, not evidence that the current candidate passes. That run used 4,000 wheel events per direction, so it is not a like-for-like regression baseline for the 1,000-event scenario below.
+The 2026-11-29 real-GPU medians of 144 MiB loaded / 137 MiB idle are from an older, uncommitted tree and a different workload. They are historical context, not a same-method regression baseline. The later 0a7 attempt produced zero rows and no performance verdict.
 
 ## Candidate scenario
 
@@ -19,17 +19,22 @@ From the clean candidate checkout, pin the output directory to its full commit S
 
 ```sh
 candidate_sha=$(git rev-parse HEAD)
+attempt_id=$(date -u +%Y%m%dT%H%M%SZ)
 export BENCH_DISPLAY=current
 export BENCH_RUNS=3
 export BENCH_IDLE_SECS=600
 export BENCH_CONVS=200
 export BENCH_MESSAGES=2000
 export BENCH_THREADS=10
-export BENCH_SCROLL=1000
-export BENCH_OUT="bench-results/linux-gpu-${candidate_sha}"
+export BENCH_SCROLL=4000
+export BENCH_OUT="bench-results/linux-gpu-${candidate_sha}-${attempt_id}"
 ```
 
-The cache is synthetic: 200 conversations × 2,000 messages, encrypted in a throwaway directory. The UI opens 10 threads. `BENCH_SCROLL=1000` means 1,000 wheel events up and then 1,000 down on the current thread. Paint is measured from process start until the window screenshot passes the existing color-count heuristic; this is a fresh process over a seeded cache, not a cold file-cache measurement.
+The cache is synthetic: 200 conversations × 2,000 messages, encrypted in a throwaway directory. The driver must open `bench-conv-000` through `009` in order and observe each expected thread with at least one rendered message inside the viewport. In `009`, it must then observe at least 1,000 **distinct viewport-visible message ordinals** toward older history, a page-window shift and an endpoint at least 1,000 past the start; then at least 1,000 distinct ordinals back toward the starting newest range, with a return page-window shift. Each completed frame must place every visible ordinal inside a coherent 1–200-message synthetic RAM window; consecutive page windows must overlap and move in the phase direction. A 50-message initial page is valid under ADR §11.7's *at most* 200-message RAM cap. `BENCH_SCROLL` is only a maximum number of wheel controls in each direction. A partial burst, skipped thread, endpoint jump or timeout fails the run. Paint is measured from process start until both the screenshot heuristic and a completed synthetic list frame pass; this is a fresh process over a seeded cache, not a cold file-cache measurement.
+
+The benchmark-only parser checks each in-memory window ID for a unique, gap-free oldest-to-newest sequence. Paging additionally requires an observed oldest-bound advance of at least one 50-message page toward older history and a newest-bound decrease of at least one page on return; gradual endpoint drift does not count. It writes only ordinals and counts to the private proof file.
+
+Method `mouse-viewport-v2` sends guarded 10-wheel-control bursts at 15 ms spacing. It asks the benchmark-only observer for a completed canvas capture after each burst and waits for a higher distinct-ordinal count before the next burst. The observer polls the small private control file every 100 ms but skips canvas capture when no proof request is pending; it also stops before settled-load and idle samples. This pacing and instrumentation define a new baseline. If a future load reading exceeds the limit, quantify observer overhead before attributing that excess to the production app.
 
 ## Prebuilt artifact prerequisite
 
@@ -57,19 +62,19 @@ fi
 
 The preflight checks that `HEAD` and `refs/heads/main` both equal `BENCH_CANDIDATE_SHA`, the checkout is clean, the binary digest matches, and Go VCS metadata reports the same unmodified revision. It copies the verified binary to a private temporary directory and does not execute it. Do not replace the trusted digest placeholder with an unverified local value.
 
-For every run, record the candidate SHA, date, OS/kernel, session/display type, GPU model, Mesa/driver and OpenGL renderer. Require a hardware DRI render node and a hardware renderer from `glxinfo -B`; reject `llvmpipe`/`softpipe`, Xvfb or any run where hardware DRI cannot be verified. The previous comparison environment was AMD Radeon RX 9070 / Mesa `radeonsi`, Wayland with the app on XWayland; record the actual environment again rather than assuming it is unchanged.
+For every run, record the candidate SHA, date, OS/kernel, session/display type, GPU model, Mesa/driver and OpenGL renderer. Require a hardware DRI render node and a hardware renderer from `glxinfo -B`; reject `llvmpipe`/`softpipe`, Xvfb or any run where hardware DRI cannot be verified. The driver must also observe an open `/dev/dri/renderD*` character-device fd in the measured `membench` PID after first paint and again after traversal, before a TSV row can score. The previous comparison environment was AMD Radeon RX 9070 / Mesa `radeonsi`, Wayland with the app on XWayland; record the actual environment again rather than assuming it is unchanged.
 
 ## Scoring and artifact handling
 
-Require exactly three successful rows in `results.tsv`. Score medians from the raw columns (kB unless noted): column 3 `paint_ms` ≤ 1,000; column 6 `load_settled` ≤ 153,600; column 7 `idle` ≤ 143,360 after 600 seconds. Column 5 `load_peak` is diagnostic, not the settled-load gate. A failed/incomplete run produces no pass/fail verdict; preserve `run<N>.stderr` and state the failure.
+Require exactly three successful rows in `results.tsv` with three matching private `run<N>-proof.txt` files. Each row is emitted only after the viewport proof, settled-load sample and at least 600 seconds without input. Score medians from the raw columns (kB unless noted): column 3 `paint_ms` ≤ 1,000; column 6 `load_settled` ≤ 153,600; column 7 `idle` ≤ 143,360. Column 5 `load_peak` is diagnostic. A failed/incomplete run produces no acceptance row or performance verdict; preserve private diagnostics and state the failure.
 
-Apply the >10% regression rule only against a prior valid row with the same GPU/driver, display mode, cache/thread/scroll scenario and measurement definitions: candidate median > 1.10 × baseline median fails. If there is no comparable 1,000-scroll row, report the regression comparator as unavailable and establish a baseline; do not use the older 4,000-scroll row to claim a regression pass. The absolute 150/140/1,000 gates still apply.
+Apply the >10% regression rule only against a prior valid row with the same proof rules, message coverage, pacing, seed, feature flags, GPU/driver/display and measurement definitions. No predecessor currently qualifies. Report `comparator_unavailable` and establish this method's baseline; do not claim a regression pass. The absolute 150/140/1,000 gates still apply.
 
-Keep the artifact under `bench-results/linux-gpu-<full-commit-sha>/` (gitignored): `results.tsv`, `report.txt`, per-run stderr, and the existing synthetic screenshots. Add a curated `environment.txt` containing only the commit, GPU/driver/renderer, display/session and tool versions. The summary should contain only counts and measurements (three runs, scenario counts, medians, gates, verdict, environment and caveats); no real message data, credentials, cookies, phone data or user screenshots.
+Keep each attempt under a fresh `bench-results/linux-gpu-<full-commit-sha>-<UTC-attempt-id>/` directory (gitignored, mode 0700): `results.tsv`, `report.txt`, mode-0600 per-run ordinal/count proofs, stderr, private pointer trace and synthetic window screenshots. The driver refuses a directory containing any previous artifact, preserving earlier rows on accidental reruns. Add a curated `environment.txt` containing only the commit, GPU/driver/renderer, display/session and tool versions. The summary should contain only counts and measurements (three runs, scenario counts, medians, gates, verdict, environment and caveats); no real message data, credentials, cookies, phone data or user-desktop screenshots.
 
-The current `report.txt` helper does not fail on exceeded gates. Its summary also still labels window-mapped time as the first-paint target and prints the idle target as 120 MiB. Until that wording is corrected, use the raw TSV columns above as the only acceptance evidence and do not present the current summary labels as authoritative.
+The summary reports the raw medians and scores the absolute gates only after all three matching proofs pass. An exceeded target is a valid measured **fail**; absent proof means **no verdict**. The 120 MiB idle figure remains a stretch goal.
 
-**Benchmark invocation remains blocked:** artifact-only mode is implemented, but a trusted prebuilt binary for the exact candidate and explicit local-GUI approval are still required. The script defaults to its source-build path when `BENCH_ARTIFACT_ONLY` is unset or `0`; never use the plain invocation without first setting `BENCH_ARTIFACT_ONLY=1` and passing `--verify-artifact`:
+**Benchmark invocation remains blocked:** a trusted prebuilt binary for the exact candidate and fresh explicit local-GUI approval are required. The script rejects a source-build invocation:
 
 ```sh
 # Only after the user's separate local-GUI approval and a successful --verify-artifact preflight:
@@ -80,12 +85,12 @@ BENCH_BIN_SHA256="$BENCH_BIN_SHA256" \
 ./scripts/bench-memory.sh
 ```
 
-The verified artifact-only invocation uses the scenario variables above, creates no host build, and runs the binary only after the user's approval. No benchmark has been run as part of this prerequisite integration.
+The verified artifact-only invocation uses the scenario variables above, creates no host build, and runs the binary only after the user's approval. No benchmark has been run as part of this implementation.
 
 ## Remote feasibility and local exception
 
 No representative remote GPU path is available through the current access. The Fly MCP grant exposes only `mcp-` Sprites; the named `messages-native` Sprite is denied with `access denied: sprite name must start with 'mcp-'`. The only visible Sprite, `mcp-tharpe-core`, has no repository, `/dev/dri`, or display and is not a GPU benchmark target. Do not work around the grant with the Fly CLI. GitHub CI uses `ubuntu-24.04` with Xvfb for Linux, not a real GPU. GitHub's Linux GPU larger runner requires an organization or enterprise on Team/Enterprise Cloud; this repository belongs to a personal account, so it is unavailable as configured.
 
-**Local GUI exception request for Personal assistant:** approve one real-GPU measurement on the logged-in Linux desktop only after a trusted prebuilt `membench` binary for the exact candidate SHA is available. Artifact-only mode now avoids source builds when `BENCH_ARTIFACT_ONLY=1`, the required binary and trusted digest are supplied, and `--verify-artifact` passes. The script still builds source by default, so never run the plain default mode on the host. Before any approved run, run `free -m` and stop if `MemAvailable` is below 2,560 MiB; verify the hardware DRI node and renderer; use the explicit 3-run/600-second settings above; save only the specified synthetic artifact; do not alter swap or use live data. Do not use the stale local `bin/membench` (dated 2026-11-29); a matching trusted prebuilt candidate binary and separate user approval are still outstanding.
+**Local GUI exception request for Personal assistant:** approve one real-GPU measurement on the logged-in Linux desktop only after the exact implementation has passed reviews and CI, and a trusted prebuilt `membench` binary for the exact candidate SHA is available. Before any approved run, run `free -m` and stop if `MemAvailable` is below 2,560 MiB; verify the hardware DRI node and renderer; use the explicit 3-run/600-second settings above; save only the specified synthetic artifact; do not alter swap or use live data. The earlier one-run authorization is consumed. Do not use the stale local `bin/membench` (dated 2026-11-29).
 
-Static checks performed before the artifact workflow was added: fetched the committed `scripts/bench-memory.sh` from `main` at `518fec58788581f3315d32826094fe222da2feb2` (blob SHA `cea079ff2b7894f1ba8458517bd3eb0ffad0177b`), copied it to a temporary path on the authorized `mcp-tharpe-core` Sprite, and ran `bash -n`; it passed. ShellCheck is unavailable on that Sprite. A synthetic three-row TSV fixture returned medians of 900 ms paint, 151,000 kB settled load and 143,000 kB idle; the documented gates passed. Temporary files were removed. These checks ran on an alternate Sprite, not the named `messages-native` Sprite, which the Fly MCP grant still denies; no app benchmark or GPU run was executed. Those earlier checks made no source build, full test suite, host GPU benchmark, QA Bot, live phone/data run, swap change, workflow change, tag or release.
+This method supersedes the earlier 1,000-wheel-event draft. Non-GPU proof fixtures and the full Sprite test gate precede independent code, security, measurement-owner and architect review. Only a reviewed exact-main artifact can enter a separately authorized local GPU attempt.

@@ -16,7 +16,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -82,8 +81,16 @@ func usage() {
 }
 
 func seed(dir string, convs, perConv int, photos bool) error {
-	if err := os.WriteFile(filepath.Join(dir, markerName), []byte("membench synthetic cache\n"), 0o600); err != nil {
-		return err
+	if convs < 1 || convs > config.CacheMaxConversations || perConv < 1 || perConv > config.CacheMaxMessagesPerConversation {
+		return fmt.Errorf("invalid synthetic seed dimensions")
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("synthetic seed requires a private real directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		return fmt.Errorf("synthetic seed requires an empty directory")
 	}
 	store, err := cache.Open(dir, benchKey)
 	if err != nil {
@@ -119,7 +126,13 @@ func seed(dir string, convs, perConv int, photos bool) error {
 			return err
 		}
 	}
-	return store.Maintain() // apply the caps like the real app does after first paint
+	if err := store.Maintain(); err != nil { // apply the caps like the real app does after first paint
+		return err
+	}
+	if err := store.Close(); err != nil {
+		return err
+	}
+	return writeSeedManifest(dir, seedManifest{Conversations: convs, MessagesPerConversation: perConv})
 }
 
 func conversation(c int, now time.Time) domain.Conversation {
@@ -147,8 +160,8 @@ func message(convID string, c, m int, now time.Time) domain.Message {
 }
 
 func run(dir string, threads, scrolls int) error {
-	if _, err := os.Stat(filepath.Join(dir, markerName)); err != nil {
-		return fmt.Errorf("%s is not a membench directory (no %s): refusing to run on it", dir, markerName)
+	if _, err := readSeedManifest(dir); err != nil {
+		return fmt.Errorf("%s is not a completed membench seed: %w", dir, err)
 	}
 	memtrim.Apply() // same memory settings as the app's main
 	ctrl, err := startSyntheticController(dir)
@@ -159,6 +172,17 @@ func run(dir string, threads, scrolls int) error {
 	var opts []ui.Option
 	if path := os.Getenv("MEMBENCH_CLICK_DEBUG"); path != "" {
 		opts = append(opts, benchmarkFirstRowGeometry(path))
+	}
+	if path := os.Getenv("MEMBENCH_PROOF_FILE"); path != "" {
+		manifest, err := readSeedManifest(dir)
+		if err != nil {
+			return err
+		}
+		proof, err := newWorkloadRuntime(manifest, path, os.Getenv("MEMBENCH_PROOF_CONTROL"))
+		if err != nil {
+			return err
+		}
+		opts = append(opts, ui.WithBenchmarkViewportObserver(proof.NeedsFrame, proof.Observe))
 	}
 	if threads > 0 { // hands-free: prints "scenario: done" on stderr when finished
 		opts = append(opts, ui.WithScenario(ui.Scenario{Threads: threads, ScrollsPerThread: scrolls}))

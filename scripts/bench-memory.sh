@@ -3,7 +3,7 @@
 #
 # Measures, on Linux, the real UI over a full encrypted cache
 # (200 conversations x 2,000 messages, tools/membench):
-#   cold   time from exec to the window being mapped / first painted (ms)
+#   cold   time from exec to the window being mapped / completed list paint (ms)
 #   idle0  PSS shortly after the first paint
 #   load   peak and settled PSS after opening 10 threads and scrolling
 #   idle   PSS after BENCH_IDLE_SECS with no input
@@ -13,18 +13,18 @@
 # Environment:
 #   BENCH_RUNS=3          runs; the report shows the median
 #   BENCH_IDLE_SECS=600   idle wait before the last sample
-#   BENCH_DISPLAY=xvfb    xvfb (software GL, default) or current ($DISPLAY, real GL)
+#   BENCH_DISPLAY=current real logged-in desktop display and hardware GL
 #   BENCH_THREADS=10      threads opened
-#   BENCH_SCROLL=4000     wheel clicks (up, then down); about 0.28 messages per click, so ~1,100 messages
+#   BENCH_SCROLL=4000     maximum wheel controls per direction; never the workload score
 #   BENCH_OUT=bench-results   result directory (gitignored)
-#   BENCH_CONVS=200 BENCH_MESSAGES=2000   cache size; use 3 and 50 for the UI/GL floor
-#   BENCH_ARTIFACT_ONLY=1  use BENCH_BIN without running go build (direct script invocation only)
+#   BENCH_CONVS=200 BENCH_MESSAGES=2000   exact synthetic seed dimensions
+#   BENCH_ARTIFACT_ONLY=1  use BENCH_BIN without running go build
 #   BENCH_BIN=/absolute/path/to/membench  prebuilt binary; required in artifact mode
 #   BENCH_CANDIDATE_SHA=<full main SHA>  clean candidate checkout and binary revision
 #   BENCH_BIN_SHA256=<64 lowercase hex>  digest recorded by the trusted artifact build
 #   --verify-artifact  validate the artifact without starting a benchmark
 #
-# Needs: xdotool, ImageMagick (import), and xvfb-run for BENCH_DISPLAY=xvfb.
+# Needs: xdotool, ImageMagick (import), glxinfo, hardware DRI.
 # Linux only: macOS uses scripts/bench-memory-macos.md (manual, footprint).
 set -euo pipefail
 
@@ -32,14 +32,13 @@ SELF=$(realpath "$0")
 cd "$(dirname "$SELF")/.."
 RUNS=${BENCH_RUNS:-3}
 IDLE_SECS=${BENCH_IDLE_SECS:-600}
-MODE=${BENCH_DISPLAY:-xvfb}
+MODE=${BENCH_DISPLAY:-current}
 THREADS=${BENCH_THREADS:-10}
-SCROLL=${BENCH_SCROLL:-4000}
+SCROLL=${BENCH_SCROLL:-4000} # maximum wheel controls per direction; viewport proof decides success
 OUT=${BENCH_OUT:-bench-results}
-CONVS=${BENCH_CONVS:-200}        # seeded conversations (baseline: 3)
-MESSAGES=${BENCH_MESSAGES:-2000} # seeded messages per conversation (baseline: 50)
+CONVS=${BENCH_CONVS:-200}
+MESSAGES=${BENCH_MESSAGES:-2000}
 BIN=${BENCH_BIN:-bin/membench}
-LDFLAGS=${BENCH_LDFLAGS:-}      # e.g. the list-photos build of #21 (Makefile)
 ARTIFACT_ONLY=${BENCH_ARTIFACT_ONLY:-0}
 CLICK_DIAGNOSTIC=${BENCH_CLICK_DIAGNOSTIC:-0} # private synthetic first-click metadata only
 [ "$CLICK_DIAGNOSTIC" = 0 ] || [ "$CLICK_DIAGNOSTIC" = 1 ] || { echo 'bench-memory: BENCH_CLICK_DIAGNOSTIC must be 0 or 1' >&2; exit 2; }
@@ -129,7 +128,14 @@ sample() {
 # inner runs ONE benchmark run on the current $DISPLAY and prints one TSV line.
 inner() {
   RUN_NO=$1
-  local run=$1 dir pid wid t0 t_map t_paint peak=0 cur
+  local run=$1 dir pid wid t0 t_map t_paint peak=0 cur proof_file control_file dri_node
+  proof_file="$OUT/run$run-proof.txt"
+  control_file="$OUT/run$run-control.txt"
+  proof_start_files "$proof_file" "$control_file" || {
+    echo 'benchmark proof/control path already exists or is unsafe' >&2; return 1;
+  }
+  export MEMBENCH_PROOF_FILE="$(realpath "$proof_file")"
+  export MEMBENCH_PROOF_CONTROL="$(realpath "$control_file")"
   unset MEMBENCH_CLICK_DEBUG
   CLICK_DEBUG_FILE=''
   if [ "$CLICK_DIAGNOSTIC" = 1 ]; then
@@ -140,6 +146,10 @@ inner() {
   dir=$(mktemp -d "${TMPDIR:-/tmp}/membench-XXXXXX"); chmod 700 "$dir"
   CUR_DIR=$dir
   "$BIN" seed -dir "$dir" -convs "$CONVS" -messages "$MESSAGES" ${BENCH_PHOTOS:+-photos}
+  [ "$(sed -n '2p' "$dir/.membench")" = 'conversations=200' ] &&
+    [ "$(sed -n '3p' "$dir/.membench")" = 'messages_per_conversation=2000' ] || {
+      echo 'synthetic seed dimensions do not match the accepted workload' >&2; return 1;
+    }
   sync
   export LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-}
   t0=$(now_ms)
@@ -160,7 +170,9 @@ inner() {
     [ $(( $(now_ms) - t0 )) -gt $PAINT_TIMEOUT_MS ] && { echo "window never painted" >&2; return 1; }
     sleep 0.05
   done
+  proof_wait "$proof_file" list_frame 1 || { echo 'synthetic list frame was not proved' >&2; return 1; }
   t_paint=$(( $(now_ms) - t0 ))
+  dri_node=$(proof_process_dri_fd "$pid") || { echo 'measured process has no DRI render fd after first paint' >&2; return 1; }
   import -window "$wid" "$OUT/run$run-1-painted.png"
 
   sleep 5; sample "$pid"; idle0=$SAMPLE_PSS
@@ -175,6 +187,7 @@ inner() {
   fi
   local i y phase
   for i in $(seq 0 $((THREADS - 1))); do
+    proof_command "$control_file" "open=$i"
     if [ "$i" -lt "$VISIBLE_ROWS" ]; then
       y=$((Y + FIRST_ROW_Y + i * ROW_STEP))
     else # scroll the list, then open the row under the same pixel (a new thread each time)
@@ -202,6 +215,9 @@ inner() {
       xdotool mousemove $((X + LIST_X)) "$y" click 1
     fi
     sleep 0.4
+    proof_wait "$proof_file" open_count "$((i + 1))" || {
+      echo "synthetic thread $i did not render in the viewport" >&2; return 1;
+    }
     if [ "$i" -eq 0 ] && [ -n "$CLICK_DEBUG_FILE" ]; then
       click_debug_snapshot after "$wid"
     fi
@@ -216,55 +232,89 @@ inner() {
     fi
     sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
   done
-  if [ -z "$CLICK_DEBUG_FILE" ]; then
-    xdotool mousemove $((X + THREAD_X)) $((Y + THREAD_Y))
-  fi
-  for dirn in 4 5; do # 4 = wheel up (older messages), 5 = wheel down
-    local left=$SCROLL
-    while [ "$left" -gt 0 ]; do
-      if [ -n "$CLICK_DEBUG_FILE" ]; then
-        if ! click_debug_guard_input thread_wheel "$wid" "$((X + THREAD_X))" "$((Y + THREAD_Y))" "$dirn" 100 2; then
-          import -window "$wid" "$OUT/run$run-input-failed.png"
-          echo "thread wheel pointer did not reach the synthetic window: see $CLICK_DEBUG_FILE" >&2
-          return 1
-        fi
-      else
-        xdotool click --repeat 100 --delay 2 "$dirn"
+  local dirn direction ready_key count_key left burst before pulse=0
+  for dirn in 4 5; do # 4 = older, 5 = newer
+    if [ "$dirn" = 4 ]; then
+      direction=older; ready_key=older_ready; count_key=older_unique
+    else
+      direction=newer; ready_key=newer_ready; count_key=newer_unique
+    fi
+    proof_command "$control_file" "$direction"
+    proof_wait "$proof_file" phase "$direction" || { echo "synthetic $direction phase did not begin" >&2; return 1; }
+    sleep 0.1 # let the first completed frame establish the phase baseline
+    left=$SCROLL
+    while [ "$(proof_value "$proof_file" "$ready_key")" != 1 ]; do
+      [ "$left" -gt 0 ] || { echo "$direction viewport traversal incomplete after $SCROLL wheel controls" >&2; return 1; }
+      burst=10; [ "$left" -lt "$burst" ] && burst=$left
+      before=$(proof_value "$proof_file" "$count_key")
+      if ! click_debug_guard_input thread_wheel "$wid" "$((X + THREAD_X))" "$((Y + THREAD_Y))" "$dirn" "$burst" 15; then
+        echo "thread wheel pointer did not reach the synthetic window: see $CLICK_DEBUG_FILE" >&2
+        return 1
       fi
-      left=$((left - 100))
+      pulse=$((pulse + 1))
+      proof_command "$control_file" "pulse=$pulse"
+      proof_wait_progress "$proof_file" "$count_key" "$before" || {
+        echo "$direction wheel burst produced no observed viewport progress" >&2; return 1;
+      }
+      left=$((left - burst))
       sample "$pid"; [ "$SAMPLE_PSS" -gt "$peak" ] && peak=$SAMPLE_PSS
     done
     [ "$dirn" = 4 ] && import -window "$wid" "$OUT/run$run-3-scrolled-to-oldest.png"
   done
+  proof_command "$control_file" finish
+  proof_wait "$proof_file" proof_status passed || { echo 'synthetic viewport proof did not complete' >&2; return 1; }
+  proof_require_complete "$proof_file" || { echo 'synthetic viewport proof is incomplete' >&2; return 1; }
+  [ "$(proof_process_dri_fd "$pid")" = "$dri_node" ] || { echo 'measured process lost its DRI render fd during load' >&2; return 1; }
   import -window "$wid" "$OUT/run$run-2-loaded.png"
   sleep 3; sample "$pid"; load=$SAMPLE_PSS
+  local load_ms idle_start_ms idle_sample_ms idle_wait_ms
+  load_ms=$(( $(now_ms) - t0 ))
 
+  idle_start_ms=$(now_ms)
   sleep "$IDLE_SECS"; sample "$pid"
+  idle_sample_ms=$(( $(now_ms) - t0 ))
+  idle_wait_ms=$(( $(now_ms) - idle_start_ms ))
+  [ "$idle_wait_ms" -ge 600000 ] || { echo 'idle sample was taken before 600 seconds' >&2; return 1; }
   idle=$SAMPLE_PSS; idle_rss=$SAMPLE_RSS; idle_anon=$SAMPLE_ANON; idle_file=$SAMPLE_FILE; idle_shmem=$SAMPLE_SHMEM
   [ "$idle" -gt "$peak" ] && peak=$idle
   local db_mb; db_mb=$(( $(stat -c %s "$dir/cache.db" 2>/dev/null || echo 0) / 1048576 ))
+  {
+    printf 'run=%d\ncandidate_sha=%s\nbinary_sha256=%s\n' "$run" "$BENCH_CANDIDATE_SHA" "$BENCH_BIN_SHA256"
+    printf 'display_mode=current\nsession_type=%s\nrenderer=%s\ndriver=%s\nfeature_flags=standard\n' "$SESSION_TYPE" "$RENDERER" "$DRIVER"
+    printf 'process_dri_node=%s\npaint_dri_fd=1\nload_dri_fd=1\n' "$dri_node"
+    printf 'os=%s\nkernel=%s\n' "$(uname -s)" "$(uname -r)"
+    printf 'paint_ms=%d\nload_sample_ms=%d\nidle_sample_ms=%d\nidle_wait_ms=%d\n' \
+      "$t_paint" "$load_ms" "$idle_sample_ms" "$idle_wait_ms"
+    printf 'load_settled_kb=%d\nidle_pss_kb=%d\npeak_pss_kb=%d\n' "$load" "$idle" "$peak"
+  } >>"$proof_file"
   # run, map_ms, paint_ms, idle0, load_peak, load_settled, idle, idle_rss, idle_anon, idle_file, db_mb, idle_shmem  (PSS in kB)
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$run" "$t_map" "$t_paint" "$idle0" "$peak" "$load" "$idle" "$idle_rss" "$idle_anon" "$idle_file" "$db_mb" "${idle_shmem:-0}"
   cleanup
 }
 
-# median COLUMN FILE prints the median of one TSV column.
-median() { cut -f"$1" "$2" | sort -n | awk '{v[NR]=$1} END{print v[int((NR+1)/2)]}'; }
+# median COLUMN FILE prints the middle of three validated raw TSV values.
+median() { bench_raw_median "$1" "$2"; }
 
 report() {
   local f=$1
+  local paint load idle verdict
+  bench_proof_score "$f" "$OUT" || return 1
+  paint=$(median 3 "$f"); load=$(median 6 "$f"); idle=$(median 7 "$f")
+  verdict=$(bench_absolute_verdict "$f")
   echo "runs: $(wc -l <"$f")  display: $MODE  idle wait: ${IDLE_SECS}s  (median)"
-  printf 'cold start, window mapped : %6s ms   (target 1000 for first paint)\n' "$(median 2 "$f")"
+  printf 'cold start, window mapped : %6s ms   (diagnostic)\n' "$(median 2 "$f")"
   printf 'cold start, first painted : %6s ms\n' "$(median 3 "$f")"
   printf 'PSS 5 s after first paint : %6s MB\n' "$(( $(median 4 "$f") / 1024 ))"
-  printf 'PSS peak during load      : %6s MB   (target 150)\n' "$(( $(median 5 "$f") / 1024 ))"
+  printf 'PSS peak during load      : %6s MB   (diagnostic)\n' "$(( $(median 5 "$f") / 1024 ))"
   printf 'PSS settled after load    : %6s MB   (target 150)\n' "$(( $(median 6 "$f") / 1024 ))"
-  printf 'PSS after idle            : %6s MB   (target 120)\n' "$(( $(median 7 "$f") / 1024 ))"
+  printf 'PSS after idle            : %6s MB   (target 140)\n' "$(( $(median 7 "$f") / 1024 ))"
   printf '  of which anonymous      : %6s MB\n' "$(( $(median 9 "$f") / 1024 ))"
   printf '  of which file-backed    : %6s MB   (shared libs + mapped cache.db)\n' "$(( $(median 10 "$f") / 1024 ))"
   printf '  of which shared memory  : %6s MB\n' "$(( $(median 12 "$f") / 1024 ))"
   printf 'cache.db on disk          : %6s MB\n' "$(median 11 "$f")"
+  printf 'raw median: paint=%s ms load=%s kB idle=%s kB\n' "$paint" "$load" "$idle"
+  printf 'absolute gates: %s  comparator: unavailable (new mouse-viewport-v2 baseline)\n' "$verdict"
 }
 
 main() {
@@ -275,21 +325,44 @@ main() {
   fi
   [ "$#" -eq 0 ] || { echo 'bench-memory: unexpected argument' >&2; exit 2; }
   [ "$ARTIFACT_ONLY" = 0 ] || [ "$ARTIFACT_ONLY" = 1 ] || artifact_fail 'BENCH_ARTIFACT_ONLY must be 0 or 1'
+  [ "$ARTIFACT_ONLY" = 1 ] && [ "$MODE" = current ] && [ "$RUNS" = 3 ] &&
+    [ "$IDLE_SECS" = 600 ] && [ "$THREADS" = 10 ] &&
+    [ "$CONVS" = 200 ] && [ "$MESSAGES" = 2000 ] &&
+    [[ $SCROLL =~ ^[0-9]+$ ]] && (( SCROLL >= 1000 )) ||
+      artifact_fail 'accepted workload requires artifact-only, current display, 3 runs, 600s idle, 10 threads and a 200x2000 seed'
+  [ -z "${BENCH_PHOTOS:-}" ] && [ -z "${BENCH_LDFLAGS:-}" ] || artifact_fail 'accepted workload requires standard feature flags'
+  [ "${LIBGL_ALWAYS_SOFTWARE:-0}" != 1 ] || artifact_fail 'software GL was forced'
   if [ "$ARTIFACT_ONLY" = 1 ]; then verify_artifact; fi
+  source "$(dirname "$SELF")/bench-memory-proof.sh"
+  source "$(dirname "$SELF")/bench-memory-score.sh"
   need xdotool; need import
+  need glxinfo
+  compgen -G '/dev/dri/renderD*' >/dev/null || artifact_fail 'hardware DRI render node is unavailable'
+  SESSION_TYPE=${XDG_SESSION_TYPE:-unknown}
+  case $SESSION_TYPE in x11|wayland) ;; *) artifact_fail 'unknown display session type' ;; esac
+  local renderer_output
+  renderer_output=$(glxinfo -B 2>/dev/null) || artifact_fail 'cannot inspect GL renderer'
+  printf '%s\n' "$renderer_output" | grep -qi '^direct rendering: Yes' || artifact_fail 'GL direct rendering is unavailable'
+  RENDERER=$(printf '%s\n' "$renderer_output" | sed -n 's/^[[:space:]]*OpenGL renderer string: //p' | head -1)
+  bench_hardware_renderer "$RENDERER" || artifact_fail 'software or invalid GL renderer'
+  DRIVER=$(printf '%s\n' "$renderer_output" | sed -n 's/^[[:space:]]*OpenGL version string: //p' | head -1)
+  [ -n "$DRIVER" ] && [[ $DRIVER =~ ^[A-Za-z0-9.,_\(\)\ -]+$ ]] || artifact_fail 'invalid GL driver version'
+  umask 077
+  local repo_root resolved_out
+  repo_root=$(git rev-parse --show-toplevel)
+  resolved_out=$(realpath -m -- "$OUT")
+  case $resolved_out in "$repo_root"/*) ;; *) artifact_fail 'BENCH_OUT must be inside the repository' ;; esac
+  [ ! -L "$OUT" ] || artifact_fail 'BENCH_OUT cannot be a symlink'
   mkdir -p "$OUT"
-  if [ "$ARTIFACT_ONLY" = 0 ]; then
-    go build -ldflags "$LDFLAGS" -o "$BIN" ./tools/membench
+  chmod 0700 "$OUT"
+  git check-ignore -q -- "$OUT" || artifact_fail 'BENCH_OUT must be gitignored'
+  OUT=$(realpath "$OUT")
+  if [ "$CLICK_DIAGNOSTIC" = 0 ]; then
+    CLICK_DIAGNOSTIC=1
+    source "$(dirname "$SELF")/bench-memory-click-debug.sh"
   fi
-  if [ "$MODE" = xvfb ]; then
-    need xvfb-run
-    if [ -z "${BENCH_INNER:-}" ]; then
-      # The child repeats verification and makes its own private copy.
-      if [ "$ARTIFACT_ONLY" = 1 ]; then cleanup_artifact; fi
-      BENCH_INNER=1 LIBGL_ALWAYS_SOFTWARE=1 exec xvfb-run -a -s "-screen 0 1280x800x24" "$SELF"
-    fi
-  fi
-  local results="$OUT/results.tsv"; : >"$results"
+  local results="$OUT/results.tsv"
+  proof_start_results "$results" || artifact_fail 'BENCH_OUT already contains artifacts; use a fresh attempt directory'
   local r
   for r in $(seq 1 "$RUNS"); do
     echo "run $r/$RUNS ..." >&2

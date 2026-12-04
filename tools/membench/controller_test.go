@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"messages-native/internal/app"
 	"messages-native/internal/domain"
@@ -12,7 +14,7 @@ import (
 // The benchmark must open its UI with a usable synthetic session. Otherwise
 // the first-click guard leaves results.tsv empty after capturing Paused.
 func TestSyntheticRunReadiesSessionBeforeWindow(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateSeedDir(t)
 	if err := seed(dir, 3, 2, false); err != nil {
 		t.Fatal(err)
 	}
@@ -24,8 +26,26 @@ func TestSyntheticRunReadiesSessionBeforeWindow(t *testing.T) {
 	if st := ctrl.Status(); !st.Paired || st.State != domain.StateReady {
 		t.Fatalf("benchmark would show a paused/empty result: status=%+v", st)
 	}
-	if convs := ctrl.Conversations(); len(convs) < 3 {
-		t.Fatalf("synthetic cache not ready before window: %d conversations", len(convs))
+	settle := time.NewTimer(time.Second)
+	defer settle.Stop()
+	check := time.NewTicker(5 * time.Millisecond)
+	defer check.Stop()
+	for {
+		convs := ctrl.Conversations()
+		if len(convs) != 3 {
+			t.Fatalf("synthetic cache has %d conversations, want exactly 3", len(convs))
+		}
+		for i, conv := range convs {
+			want := fmt.Sprintf("bench-conv-%03d", i)
+			if conv.ID != want {
+				t.Fatalf("conversation %d = %q, want %q", i, conv.ID, want)
+			}
+		}
+		select {
+		case <-settle.C:
+			return
+		case <-check.C:
+		}
 	}
 }
 

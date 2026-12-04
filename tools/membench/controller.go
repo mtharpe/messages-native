@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -13,12 +14,20 @@ import (
 
 var errSyntheticNotReady = errors.New("synthetic session did not become ready")
 
+// benchmarkMessenger keeps the fake transport/state machine but does not add
+// its three example conversations to the 200 cached benchmark conversations.
+type benchmarkMessenger struct{ *fake.Messenger }
+
+func (benchmarkMessenger) ListConversations(context.Context, int) ([]domain.Conversation, error) {
+	return nil, nil
+}
+
 // startSyntheticController wires the benchmark's saved fake session before
 // the UI opens. The benchmark driver measures only after this returns.
 func startSyntheticController(dir string) (*app.Controller, error) {
 	ctrl := app.New(app.Deps{
 		NewMessenger: func(s domain.SessionData) domain.Messenger {
-			return fake.New(fake.Options{Paired: s != nil})
+			return benchmarkMessenger{Messenger: fake.New(fake.Options{Paired: s != nil})}
 		},
 		Sessions:  &staticSecret{blob: benchSession},
 		CacheKeys: &staticKey{},

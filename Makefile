@@ -50,22 +50,15 @@ vuln:
 secrets:
 	$(GO) run github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION) git --redact --verbose .
 
-# Memory and cold-start benchmark (ticket #16, docs/benchmarks.md). Linux only;
-# needs xdotool, ImageMagick and xvfb-run. Full: 3 runs, 10 min idle (about 40 min).
+# Accepted Linux memory workload: exact-main prebuilt artifact and real GPU only.
+# See docs/linux-gpu-rebench-plan.md for the required environment and approval.
 bench-memory:
-	$(GO) build -o bin/membench ./tools/membench
 	./scripts/bench-memory.sh
 
-# Smoke version: 1 run, 30 s idle.
+# The acceptance method has no shortened run; use the synthetic proof fixtures.
 bench-memory-quick:
-	$(GO) build -o bin/membench ./tools/membench
-	BENCH_RUNS=1 BENCH_IDLE_SECS=30 ./scripts/bench-memory.sh
+	bash scripts/bench-memory-score-test.sh
 
-# Contact photos in the list (#21 T5): the same benchmark twice, list photos
-# off (what release ships) and on. Only these bench builds set the flag; the
-# release target never does, so config.AvatarsInList stays false there.
-AVATARS_IN_LIST_LDFLAGS := -X messages-native/internal/config.avatarsInListFlag=true
+# The historical #21 avatar comparison is not a valid row under this method.
 bench-memory-avatars:
-	BENCH_BIN=bin/membench-list-photos-off BENCH_OUT=bench-results/list-photos-off ./scripts/bench-memory.sh
-	BENCH_BIN=bin/membench-list-photos-on BENCH_OUT=bench-results/list-photos-on \
-		BENCH_LDFLAGS='$(AVATARS_IN_LIST_LDFLAGS)' ./scripts/bench-memory.sh
+	@echo 'Avatar variants require a separate reviewed benchmark method and artifact.' >&2; exit 2

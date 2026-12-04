@@ -38,9 +38,10 @@ type threadView struct {
 	proto    *messageRow // sizes the fixed parts for rowHeight
 
 	olderRequested, newerRequested bool
-	refreshing                     bool         // suppresses paging while refresh redraws
-	fullRefreshes                  int          // full list rebuilds (tests, diagnostics)
-	activity                       activitySink // told when rows are bound (scrolling)
+	refreshing                     bool                      // suppresses paging while refresh redraws
+	fullRefreshes                  int                       // full list rebuilds (tests, diagnostics)
+	activity                       activitySink              // told when rows are bound (scrolling)
+	benchmarkRows                  map[fyne.CanvasObject]int // opt-in synthetic viewport proof only
 }
 
 // confirmFunc asks the user to confirm a risky action (title, body, button).
@@ -97,6 +98,9 @@ func (t *threadView) showPlaceholder(on bool) {
 // open shows a conversation and asks the backend for its newest page.
 func (t *threadView) open(conv domain.Conversation) {
 	t.conv = conv
+	if t.benchmarkRows != nil {
+		clear(t.benchmarkRows)
+	}
 	t.items, t.heights = nil, nil
 	t.olderRequested, t.newerRequested = false, false
 	t.setHeader(conv)
@@ -116,6 +120,9 @@ func (t *threadView) setHeader(conv domain.Conversation) {
 // close returns to the placeholder (the conversation went away).
 func (t *threadView) close() {
 	t.conv = domain.Conversation{}
+	if t.benchmarkRows != nil {
+		clear(t.benchmarkRows)
+	}
 	t.items, t.heights = nil, nil
 	t.list.Refresh()
 	t.showPlaceholder(true)
@@ -142,6 +149,9 @@ func (t *threadView) refresh(opened bool) {
 		return
 	}
 	w := t.backend.Thread(t.conv.ID)
+	if t.benchmarkRows != nil {
+		clear(t.benchmarkRows)
+	}
 	oldItems, oldHeights := t.items, t.heights
 	oldOffset := t.list.GetScrollOffset()
 	t.items = buildItems(w.Messages, w.HasOlder, w.HasNewer, t.conv.IsGroup)
@@ -290,6 +300,9 @@ func (t *threadView) updateRow(id widget.ListItemID, o fyne.CanvasObject) {
 	}
 	it := t.items[id]
 	row.set(it, t.now())
+	if t.benchmarkRows != nil {
+		t.benchmarkRows[o] = id
+	}
 	// A loading row being drawn by a scroll means it is on screen: page in.
 	if t.refreshing {
 		return
