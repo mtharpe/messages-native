@@ -17,7 +17,7 @@ Each computer pairs separately, with its own paste.
 
 ## Using it
 
-- **Use here.** Only one computer is active at a time. The app always starts **paused**, showing the messages saved on this computer, and never connects by itself. Click **Use here** to make this computer the active one; the phone confirms, and whichever other computer or browser was active is paused. While paused you can read but not send.
+- **Use here.** Only one computer is active at a time. Once paired, the app always starts **paused**, showing the messages saved on this computer, and never connects by itself. Click **Use here** to make this computer the active one; the phone confirms, and whichever other computer or browser was active is paused. While paused you can read but not send.
 - **Offline.** Without the network, the status bar shows "Offline, showing saved messages". Messages you write are queued and sent when the app reconnects.
 - **Not confirmed.** If the app cannot tell whether a message reached your phone, the message is marked "Not confirmed. It may already have been sent, check your phone." **Resend** asks before sending it again, so you do not send it twice by mistake.
 - **Memory only.** If the encrypted cache cannot be used (no keychain, or the cache could not be opened or was lost), a banner says "Messages are not saved on this device for this session." The app still works; nothing is written to disk.

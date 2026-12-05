@@ -33,8 +33,8 @@ from source and run** below.
   sign in to messages.google.com in a private browser window, copy its `config` request
   "as cURL", paste it into the app's masked field and click **Connect**, then tap on your
   phone the emoji the app shows. Each computer pairs separately.
-- **Use here.** Only one computer is active at a time. The app always starts paused, showing
-  the messages saved on this computer, and never connects by itself. **Use here** makes this
+- **Use here.** Only one computer is active at a time. Once paired, the app always starts
+  paused, showing the messages saved on this computer, and never connects by itself. **Use here** makes this
   computer the active one; the phone confirms, and whichever other computer or browser was
   active is paused. While paused you can read but not send.
 - **Offline.** Without the network the status bar shows "Offline, showing saved messages";
@@ -64,7 +64,8 @@ go test ./...                                       # CI runs it with -race unde
 ```
 
 Building and testing need only the prerequisites below: no account, no cloud service, no
-particular host. On an immutable distro (Fedora Silverblue/Kinoite, Bazzite...), run it inside the toolbox or distrobox that has the prerequisites below, for example
+particular host. On an immutable distro (Fedora Silverblue/Kinoite, Bazzite...), run it
+inside the toolbox or distrobox that has the prerequisites below, for example
 `distrobox enter <box> -- make run`.
 
 Other targets: `make build` (binary in `bin/`), `make release` (stripped, `-trimpath`),
