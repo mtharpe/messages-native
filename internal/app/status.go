@@ -37,6 +37,16 @@ func (c *Controller) isReady() bool {
 // setBanner turns a banner on or off.
 func (c *Controller) setBanner(b view.Banner, on bool) {
 	c.mu.Lock()
+	changed := c.setBannerLocked(b, on)
+	c.mu.Unlock()
+	if changed {
+		c.notify(statusChanged)
+	}
+}
+
+// setBannerLocked turns a banner on or off under c.mu and reports a change;
+// the caller notifies after unlocking.
+func (c *Controller) setBannerLocked(b view.Banner, on bool) bool {
 	has := slices.Contains(c.status.Banners, b)
 	switch {
 	case on && !has:
@@ -44,9 +54,7 @@ func (c *Controller) setBanner(b view.Banner, on bool) {
 	case !on && has:
 		c.status.Banners = slices.DeleteFunc(c.status.Banners, func(x view.Banner) bool { return x == b })
 	default:
-		c.mu.Unlock()
-		return
+		return false
 	}
-	c.mu.Unlock()
-	c.notify(statusChanged)
+	return true
 }

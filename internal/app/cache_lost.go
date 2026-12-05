@@ -22,5 +22,12 @@ func (c *Controller) storeLost(lost cache.Store) {
 	c.mu.Unlock()
 	_ = lost.Close() // wipes what is left of its key; ErrClosed is expected
 	c.loadPins()
-	c.setBanner(view.BannerCacheMemoryOnly, true)
+	// A wipe or logout may have replaced next meanwhile and set its own
+	// banners: raise ours only while next is still the store in use.
+	c.mu.Lock()
+	changed := c.store == next && c.setBannerLocked(view.BannerCacheMemoryOnly, true)
+	c.mu.Unlock()
+	if changed {
+		c.notify(statusChanged)
+	}
 }

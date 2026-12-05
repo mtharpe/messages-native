@@ -79,8 +79,12 @@ type Store interface {
 	Close() error
 	// OnUnavailable registers fn, called at most once if the store stops
 	// working for the rest of this launch (bbolt: cache.db could not be
-	// reopened after maintenance), so the owner can switch to memory. fn
-	// may run on a background goroutine and must not block or call into
-	// this store. The memory store never fails: it ignores fn.
+	// reopened after maintenance), so the owner can switch to memory. fn is
+	// called synchronously, with no store lock held: by OnUnavailable itself
+	// if the store is already lost, otherwise at the end of the Maintain
+	// call that lost it, on that call's goroutine (possibly the store's own
+	// background maintenance). fn must return quickly and must not call into
+	// this store synchronously (Close waits for background maintenance):
+	// hand the work to another goroutine. The memory store ignores fn.
 	OnUnavailable(fn func())
 }

@@ -24,7 +24,7 @@ const (
 
 	bannerSessionNotSaved   = "Session not saved: no system keyring. You will need to pair again next time."
 	bannerSessionSaveFailed = "The session could not be saved. It will not survive a restart."
-	bannerCacheMemoryOnly   = "Messages are not saved: no system keyring."
+	bannerCacheMemoryOnly   = "Messages are not saved on this device for this session."
 	bannerCacheKeyFailed    = "The local message key could not be removed from the keychain. " +
 		"If you are still paired, try Clear local cache again; otherwise remove the entry " +
 		"'cache-key' of 'dev.messagesnative.app' in your keychain app (Passwords and Keys, or Keychain Access)."

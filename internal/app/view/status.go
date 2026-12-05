@@ -41,8 +41,8 @@ const (
 	// BannerSessionSaveFailed: re-saving the session after a refresh failed
 	// (R-KC-4).
 	BannerSessionSaveFailed
-	// BannerCacheMemoryOnly: no keyring or the cache could not open, messages
-	// are not saved on disk (R-CA-5, ADR §11.6).
+	// BannerCacheMemoryOnly: no keyring, or the cache could not open or be
+	// reopened; messages are not saved on disk (R-CA-5, ADR §11.6, #37).
 	BannerCacheMemoryOnly
 	// BannerUnpairFailed: logout wiped this computer but could not reach the
 	// phone; the user must remove the device on the phone (R-KC-5).
