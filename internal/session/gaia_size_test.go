@@ -3,9 +3,12 @@ package session
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"testing"
 
 	"messages-native/internal/config"
@@ -77,13 +80,14 @@ func gaiaAuthData(t *testing.T, row gaiaSizeRow, seed uint64) []byte {
 	cookie := func(n int) string { return base64.RawURLEncoding.EncodeToString(rb(n))[:n] }
 	raw := base64.RawURLEncoding.EncodeToString
 	jar := map[string]string{}
-	for name, n := range gaiaPastedCookieLengths {
-		jar[name] = cookie(n)
-	}
-	if row.rotatedJar {
-		for name, n := range gaiaGoogleSetCookieLengths {
-			jar[name] = cookie(n)
+	addCookies := func(lengths map[string]int) { // sorted, so each seed gives one session
+		for _, name := range slices.Sorted(maps.Keys(lengths)) {
+			jar[name] = cookie(lengths[name])
 		}
+	}
+	addCookies(gaiaPastedCookieLengths)
+	if row.rotatedJar {
+		addCookies(gaiaGoogleSetCookieLengths)
 	}
 	device := map[string]any{"user_id": 123456789012345, "source_id": raw(rb(24)), "network": "Bugle"}
 	blob, err := json.Marshal(map[string]any{
@@ -118,8 +122,12 @@ func worstBoundLen(t *testing.T, row gaiaSizeRow) (worst int, fits bool) {
 	for seed := range uint64(gaiaSizeDraws) {
 		backend := newFakeBackend()
 		s := newBoundKeyringSecretStore(backend, binding)
-		if err := s.Save(gaiaAuthData(t, row, seed)); err != nil {
+		err := s.Save(gaiaAuthData(t, row, seed))
+		if errors.Is(err, ErrTooLarge) {
 			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("%s: save failed for another reason than size: %v", row, err)
 		}
 		stored, _ := backend.get(config.KeychainService, s.account)
 		worst = max(worst, len(stored))
@@ -161,6 +169,7 @@ func TestGaiaBoundSessionFitsTheKeychainCap(t *testing.T) {
 		// /usr/bin/security until the signed macOS release (ADR §3.9 as
 		// amended for #41): a QR-sized token with the pasted jar still fits.
 		mustFit(gaiaSizeRow{300, false}, 0)
+		mustFit(gaiaSizeRow{300, true}, 0) // the jar Google rotates within minutes
 		return
 	}
 	mustFit(gaiaSizeRow{1024, true}, gaiaMinMargin)

@@ -991,7 +991,7 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
   been measured yet. On Linux that leaves 81 % of the 16,384 cap at 1 KB; on
   darwin a 1 KB token with a rotated jar is over its 2,900 cap. The cap is
   therefore per platform, and the macOS path waits for the signed release
-  (§3 point 9, amended 2026-12-05). Envelope encryption (R-KC-8) stays off.
+  (§3.9, amended 2026-12-05). Envelope encryption (R-KC-8) stays off.
 - **Re-save on change (R-GA-6).** One save is always the whole jar, never a
   partial one. gmclient keeps a SHA-256 digest of the jar. It checks
   it every `config.CookieCheckInterval` (60 s), after `AuthTokenRefreshed`, and
