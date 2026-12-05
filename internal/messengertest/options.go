@@ -9,6 +9,7 @@ type config struct {
 	live        bool
 	sendConvID  string
 	gaiaCookies func() domain.GoogleCookies
+	thumbPhone  func(m domain.Messenger, answer map[string][]byte)
 }
 
 // Live marks a real backend (gmclient with a phone). The send tests then
@@ -26,6 +27,13 @@ func SendTo(convID string) Option { return func(c *config) { c.sendConvID = conv
 // live run skips those tests.
 func GaiaCookies(cookies func() domain.GoogleCookies) Option {
 	return func(c *config) { c.gaiaCookies = cookies }
+}
+
+// ThumbnailPhone lets the suite script the phone's raw contact-photo answer
+// for m (HostileThumbnails, unrequested IDs included). Offline backends only;
+// without it the hostile-answer test is skipped.
+func ThumbnailPhone(set func(m domain.Messenger, answer map[string][]byte)) Option {
+	return func(c *config) { c.thumbPhone = set }
 }
 
 func newConfig(opts []Option) config {

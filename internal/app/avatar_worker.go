@@ -58,14 +58,11 @@ func (c *Controller) avatarWorker() {
 }
 
 // phoneBatchAllowedLocked: Ready, painted, no outbox drain running or queued
-// on the lane, out of cooldown, and a Messenger with the thumbnail port
-// (§13.1). The lane's own kick (queued behind the drain) runs with the lane
-// still marked running, so the test is on the queue, not on laneRunning.
+// on the lane, and out of cooldown (§13.1). The lane's own kick (queued
+// behind the drain) runs with the lane still marked running, so the test is
+// on the queue, not on laneRunning.
 func (c *Controller) phoneBatchAllowedLocked() bool {
 	if !c.av.painted || c.deps.Now().Before(c.av.cooldownUntil) {
-		return false
-	}
-	if _, ok := c.thumbnails(); !ok {
 		return false
 	}
 	c.mu.Lock()
@@ -146,16 +143,12 @@ func (c *Controller) showAvatar(w avatarWant, jpeg []byte, fetchedAt time.Time, 
 // or "no photo". Only the requested IDs are read from the answer (R-IN-5):
 // gmclient filters already, this does not rely on it. It reports success.
 func (c *Controller) fetchAvatars(batch []avatarWant, job avatarJob) bool {
-	t, ok := c.thumbnails()
-	if !ok {
-		return false
-	}
 	ids := make([]string, len(batch))
 	for i, w := range batch {
 		ids[i] = w.participantID
 	}
 	ctx, cancel := c.requestCtx(config.RequestTimeout)
-	answer, err := t.ParticipantThumbnails(ctx, ids)
+	answer, err := c.messenger.ParticipantThumbnails(ctx, ids)
 	cancel()
 	if err != nil {
 		c.avatarBatchFailed(batch, job.gen, err)

@@ -57,7 +57,7 @@ var base = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 func conv(id string, minutes int) domain.Conversation {
 	return domain.Conversation{
 		ID: id, Name: "Name " + id, LastActivity: base.Add(time.Duration(minutes) * time.Minute),
-		Participants: []domain.Participant{{ID: "p-" + id, Name: "P " + id}, {ID: "me", IsMe: true}},
+		Participants: []domain.Participant{{ID: "p-" + id, Name: "P " + id, HasContact: true}, {ID: "me", IsMe: true}},
 		Preview:      "preview " + id, Unread: minutes%2 == 0,
 	}
 }
@@ -95,7 +95,8 @@ func testConversations(t *testing.T, f storeFactory) {
 	}
 	want := conv("a", 5)
 	if g := got[0]; g.Name != want.Name || !g.LastActivity.Equal(want.LastActivity) || g.Preview != want.Preview ||
-		len(g.Participants) != 2 || !g.Participants[1].IsMe || g.Unread != want.Unread {
+		len(g.Participants) != 2 || !g.Participants[1].IsMe || g.Unread != want.Unread ||
+		!g.Participants[0].HasContact || g.Participants[1].HasContact {
 		t.Fatalf("round trip changed the conversation: %+v", g)
 	}
 	top, err := s.Conversations(2)

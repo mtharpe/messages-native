@@ -10,8 +10,13 @@ import (
 
 func newFake(*testing.T) domain.Messenger { return fake.New(fake.Options{}) }
 
+// setPhoneThumbnails scripts the fake phone's raw contact-photo answer.
+func setPhoneThumbnails(m domain.Messenger, answer map[string][]byte) {
+	m.(*fake.Messenger).SetThumbnails(answer)
+}
+
 func TestContract(t *testing.T) {
-	messengertest.Run(t, newFake)
+	messengertest.Run(t, newFake, messengertest.ThumbnailPhone(setPhoneThumbnails))
 }
 
 // The options a live gmclient run uses: an explicit target, and live mode

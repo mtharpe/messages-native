@@ -109,6 +109,23 @@ Optional, if time allows (record them, they do not gate C2):
 - Pins (#20): pin a conversation on the phone, then unpin it. Record whether the change reaches the desktop live
   (a conversation event) or only after a restart. gmclient maps the phone's `pinned` flag on both paths.
 
+### 2.1 Contact photos (#21): assumptions only a live run can confirm
+
+The port (`ParticipantThumbnails`, ADR §13.2) was built against libgm v0.2611.0 and unit tests only.
+Record each line as CONFIRMED / WRONG with counts and sizes only: never a photo, a participant ID,
+a contact name or a screenshot of the list. They do not gate C2; a WRONG line goes to
+protocol-engineer.
+
+| # | Assumption | How to see it during C2.3 | If wrong |
+|---|---|---|---|
+| P1 | `GET_PARTICIPANTS_THUMBNAIL` takes **participant** IDs and answers each entry with the **same** ID as `identifier` | Pinned 1:1 contacts show a photo, not initials | Every entry is dropped as unrequested: initials everywhere |
+| P2 | Saved contacts carry a non-empty `contactID`; plain numbers carry none | A saved contact gets a photo; a number not in contacts keeps initials | Wrong people asked for, or nobody |
+| P3 | Photos come inline as **JPEG or PNG**, at most **512 KiB** and **1,024 px** a side | Photos show for contacts that have one on the phone | WebP/HEIF or larger: initials (refused by `internal/avatar`) |
+| P4 | A contact with **no** photo gets no entry or an empty one, not a generated letter tile | That contact shows our initials | We would show Google's tile instead of our initials |
+| P5 | A batch of up to 25 IDs answers within `config.RequestTimeout` | No "phone not reachable" cooldown during the run | Every batch fails into the 10-min cooldown |
+| P6 | An unknown or stale participant ID gets an empty answer or "not found", never a session failure | Session stays Connected through the photo batches | gmclient maps "not found" here to a protocol error, never a logout; report it anyway |
+| P7 | No new host: the photo request goes over the existing relay | C2.1's `net` output lists no host beyond the ones seen before photos loaded | R-CO-3 breach: stop and report to security-engineer |
+
 ## 3. End of run (mandatory, condition G, in this order)
 
 1. In the app: Account menu › **Log out…** › confirm (C2.9).

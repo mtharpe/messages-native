@@ -45,6 +45,7 @@ type Messenger struct {
 	nextID        int
 	failNextSend  error
 	closed        bool
+	thumbs        map[string][]byte // the phone's contact photos (thumbnails.go)
 
 	// Google-account pairing (gaia.go).
 	gaiaAttempts int

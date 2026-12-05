@@ -54,7 +54,10 @@ func convertParticipant(p *gmproto.Participant) (domain.Participant, bool) {
 	if id == "" {
 		return domain.Participant{}, false
 	}
-	return domain.Participant{ID: id, Name: participantName(p), IsMe: p.GetIsMe()}, true
+	return domain.Participant{
+		ID: id, Name: participantName(p), IsMe: p.GetIsMe(),
+		HasContact: p.GetContactID() != "", // a photo may exist (§13.1)
+	}, true
 }
 
 func participantName(p *gmproto.Participant) string {

@@ -15,9 +15,10 @@ import (
 // QR code or keys (R-CA-10).
 
 type participantRecord struct {
-	ID   string `json:"i"`
-	Name string `json:"n,omitempty"`
-	IsMe bool   `json:"m,omitempty"`
+	ID         string `json:"i"`
+	Name       string `json:"n,omitempty"`
+	IsMe       bool   `json:"m,omitempty"`
+	HasContact bool   `json:"hc,omitempty"` // §13.2: a photo may exist
 }
 
 type conversationRecord struct {
@@ -66,7 +67,7 @@ func fromConversation(c domain.Conversation) conversationRecord {
 		Preview: c.Preview, Unread: c.Unread, Pinned: c.Pinned,
 	}
 	for _, p := range c.Participants {
-		r.Participants = append(r.Participants, participantRecord{ID: p.ID, Name: p.Name, IsMe: p.IsMe})
+		r.Participants = append(r.Participants, participantRecord{ID: p.ID, Name: p.Name, IsMe: p.IsMe, HasContact: p.HasContact})
 	}
 	return r
 }
@@ -77,7 +78,7 @@ func (r conversationRecord) domain() domain.Conversation {
 		Preview: r.Preview, Unread: r.Unread, Pinned: r.Pinned,
 	}
 	for _, p := range r.Participants {
-		c.Participants = append(c.Participants, domain.Participant{ID: p.ID, Name: p.Name, IsMe: p.IsMe})
+		c.Participants = append(c.Participants, domain.Participant{ID: p.ID, Name: p.Name, IsMe: p.IsMe, HasContact: p.HasContact})
 	}
 	return c
 }

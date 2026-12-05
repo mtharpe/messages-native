@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,7 +45,7 @@ func oneToOne(i int) domain.Conversation {
 	return domain.Conversation{
 		ID:           avConvID(i),
 		LastActivity: time.Now().Add(-time.Duration(i) * time.Minute),
-		Participants: []domain.Participant{{ID: avatarMeID, IsMe: true}, {ID: avPID(i), Name: "Contact"}},
+		Participants: []domain.Participant{{ID: avatarMeID, IsMe: true}, {ID: avPID(i), Name: "Contact", HasContact: true}},
 	}
 }
 
@@ -140,8 +141,11 @@ func TestAvatarFromPhoneIsShownCachedAndReused(t *testing.T) {
 
 func TestGroupsNonOneToOneAndUnknownConversationsShowInitials(t *testing.T) {
 	_, c := readyWithPhotos(t)
-	group := domain.Conversation{ID: "av-group", IsGroup: true, Participants: []domain.Participant{{ID: avatarMeID, IsMe: true}, {ID: "g1"}}}
-	threeWay := domain.Conversation{ID: "av-three", Participants: []domain.Participant{{ID: avatarMeID, IsMe: true}, {ID: "t1"}, {ID: "t2"}}}
+	// Contacts all, so only the group rule keeps their initials.
+	group := domain.Conversation{ID: "av-group", IsGroup: true, Participants: []domain.Participant{{ID: avatarMeID, IsMe: true}, {ID: "g1", HasContact: true}}}
+	threeWay := domain.Conversation{ID: "av-three", Participants: []domain.Participant{
+		{ID: avatarMeID, IsMe: true}, {ID: "t1", HasContact: true}, {ID: "t2", HasContact: true},
+	}}
 	addConversations(t, c, group, threeWay)
 	for _, id := range []string{group.ID, threeWay.ID, "av-unknown"} {
 		if c.Avatar(id) != nil {
@@ -153,6 +157,34 @@ func TestGroupsNonOneToOneAndUnknownConversationsShowInitials(t *testing.T) {
 	c.av.mu.Unlock()
 	if queued != 0 {
 		t.Fatalf("%d wants queued for conversations that never have a photo", queued)
+	}
+}
+
+// §13.1: a number the phone does not know as a contact has no photo, so the
+// phone is never asked about it, even with a photo on offer.
+func TestNonContactIsNeverAskedAndShowsInitials(t *testing.T) {
+	h, c := readyWithPhotos(t)
+	h.spy.answerThumbs(answerAll(phonePhoto(t)))
+	stranger := oneToOne(0)
+	stranger.Participants[1].HasContact = false
+	addConversations(t, c, stranger, oneToOne(1))
+
+	if c.Avatar(stranger.ID) != nil {
+		t.Fatal("a non-contact has a photo")
+	}
+	eventually(t, "the contact's photo shows", func() bool { return c.Avatar(avConvID(1)) != nil })
+	eventually(t, "the worker is idle", func() bool { return workerIdle(c) })
+	if c.Avatar(stranger.ID) != nil {
+		t.Fatal("a non-contact has a photo after the batch")
+	}
+	calls, _ := h.spy.thumbHistory()
+	for _, ids := range calls {
+		if slices.Contains(ids, avPID(0)) {
+			t.Fatal("the phone was asked about a non-contact")
+		}
+	}
+	if len(calls) == 0 {
+		t.Fatal("the contact was never asked for: the test proves nothing")
 	}
 }
 

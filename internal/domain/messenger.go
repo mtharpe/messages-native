@@ -63,6 +63,15 @@ type Messenger interface {
 	// reconnects and changes only when a different phone is paired. It is a
 	// hash, never the phone's raw identifier; still, log it only redacted.
 	PairedPhoneID() (string, error)
+	// ParticipantThumbnails asks the phone for contact photos
+	// (docs/architecture.md §13.2). At most config.AvatarBatchSize IDs, none
+	// empty (otherwise ErrInvalidArgument, before any network use); no IDs is
+	// an empty answer. The map holds raw, untrusted image bytes for the IDs
+	// that have a photo; a missing or empty entry means "no photo". Every
+	// implementation drops any entry larger than config.AvatarMaxInputBytes
+	// and any entry for an ID that was not requested (R-IN-5). The bytes are
+	// the caller's to keep or clear.
+	ParticipantThumbnails(ctx context.Context, participantIDs []string) (map[string][]byte, error)
 	// Unpair removes this device from the phone and drops the session.
 	Unpair(ctx context.Context) error
 	// Close releases resources and closes Events. It is idempotent; other

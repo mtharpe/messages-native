@@ -23,6 +23,11 @@ type protocol interface {
 	GetConversation(ctx context.Context, convID string) (*gmproto.Conversation, error)
 	FetchMessages(ctx context.Context, convID string, count int64, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error)
 	SendMessage(ctx context.Context, req *gmproto.SendMessageRequest) (*gmproto.SendMessageResponse, error)
+	// GetParticipantThumbnail asks the phone for contact photos, inline over
+	// the paired relay (docs/architecture.md §13.1). It is the only avatar
+	// call: never the avatar URL download or the contact-ID variant
+	// (R-CO-3, T10).
+	GetParticipantThumbnail(ctx context.Context, participantIDs ...string) (*gmproto.GetThumbnailResponse, error)
 	// Unpair removes this device from the phone: the Google-account unpair
 	// for a Gaia session, the QR unpair otherwise (libgm picks).
 	Unpair(ctx context.Context) error

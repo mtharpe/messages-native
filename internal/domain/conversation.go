@@ -7,6 +7,9 @@ type Participant struct {
 	ID   string
 	Name string
 	IsMe bool
+	// HasContact: the phone reports a contact for this participant, so a
+	// photo may exist (docs/architecture.md §13.1). Only these are asked for.
+	HasContact bool
 }
 
 // Conversation is one thread. LastActivity orders the conversation list.

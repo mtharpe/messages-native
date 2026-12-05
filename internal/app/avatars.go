@@ -115,7 +115,7 @@ func photoParticipant(conv domain.Conversation) (string, bool) {
 		}
 		other = &conv.Participants[i]
 	}
-	if other == nil || other.ID == "" || !hasContact(*other) {
+	if other == nil || other.ID == "" || !other.HasContact {
 		return "", false
 	}
 	return other.ID, true

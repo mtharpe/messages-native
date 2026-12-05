@@ -62,6 +62,24 @@ type phone struct {
 	gaiaBlock     chan struct{} // when set, FinishGaiaPairing waits for it or ctx
 	jar           map[string]string
 	cookiesIn     atomic.Int32 // SetCookies calls
+
+	// Contact photos: the phone answers every GetParticipantThumbnail with
+	// these entries as they are (unrequested and oversized ones included).
+	thumbs     []*gmproto.GetThumbnailResponse_Thumbnail
+	thumbErr   error
+	thumbCalls [][]string
+}
+
+// setThumbnails scripts the phone's raw photo answer, in map order.
+func (ph *phone) setThumbnails(answer map[string][]byte) {
+	ph.mu.Lock()
+	defer ph.mu.Unlock()
+	ph.thumbs = nil
+	for id, img := range answer {
+		ph.thumbs = append(ph.thumbs, &gmproto.GetThumbnailResponse_Thumbnail{
+			Identifier: id, Data: &gmproto.ThumbnailData{ImageBuffer: img},
+		})
+	}
 }
 
 func newPhone() *phone {
@@ -77,7 +95,7 @@ func newPhone() *phone {
 			IsGroupChat:          i == 2,
 			Participants: []*gmproto.Participant{
 				{ID: &gmproto.SmallInfo{ParticipantID: fakeOutgoing}, IsMe: true},
-				{ID: &gmproto.SmallInfo{ParticipantID: contactID}, FullName: name},
+				{ID: &gmproto.SmallInfo{ParticipantID: contactID}, FullName: name, ContactID: "contact-" + string(rune('a'+i))},
 			},
 			LatestMessage: &gmproto.LatestMessage{DisplayContent: "latest"},
 		})
@@ -313,6 +331,17 @@ func (p *fakeProtocol) SendMessage(_ context.Context, req *gmproto.SendMessageRe
 	}
 	p.handler(&libgm.WrappedMessage{Message: delivered})
 	return &gmproto.SendMessageResponse{Status: gmproto.SendMessageResponse_SUCCESS}, nil
+}
+
+func (p *fakeProtocol) GetParticipantThumbnail(_ context.Context, ids ...string) (*gmproto.GetThumbnailResponse, error) {
+	p.net()
+	p.phone.mu.Lock()
+	defer p.phone.mu.Unlock()
+	p.phone.thumbCalls = append(p.phone.thumbCalls, append([]string(nil), ids...))
+	if p.phone.thumbErr != nil {
+		return nil, p.phone.thumbErr
+	}
+	return &gmproto.GetThumbnailResponse{Thumbnail: p.phone.thumbs}, nil
 }
 
 func (p *fakeProtocol) Unpair(context.Context) error {

@@ -36,7 +36,7 @@ forbid "remote content rendering, R-IN-1" 'FromMarkdown|ParseMarkdown|ImageFromU
 # registry, never by Fyne, and never fetched from a URL.
 forbid "global image decoder registry, R-IN-5" 'image\.Decode(Config)?\(|image\.RegisterFormat' --exclude='*_test.go'
 forbid "Fyne decoding image bytes, R-IN-5" 'NewImageFromReader|NewImageFromResource|NewImageFromFile' --exclude='*_test.go'
-forbid "remote avatar fetch, R-CO-3" 'DownloadAvatar|AvatarURL|AvatarUrl'
+forbid "remote avatar fetch, R-CO-3" 'DownloadAvatar|AvatarURL|AvatarUrl|GetContactThumbnail'
 # Google-account pairing (ADR §14.5, R-GA-9): the confirmation emoji is drawn
 # locally; libgm's GetEmojiSVG builds a fonts.gstatic.com URL (R-CO-3).
 forbid "remote pairing emoji image, R-GA-9" 'GetEmojiSVG'

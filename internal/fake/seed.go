@@ -46,7 +46,7 @@ func seed(now time.Time) (map[string]*domain.Conversation, map[string][]domain.M
 	conversations := make(map[string]*domain.Conversation, len(seedData))
 	messages := make(map[string][]domain.Message, len(seedData))
 	for _, sc := range seedData {
-		contact := domain.Participant{ID: sc.contactID, Name: sc.name}
+		contact := domain.Participant{ID: sc.contactID, Name: sc.name, HasContact: !sc.isGroup}
 		conv := &domain.Conversation{
 			ID:           sc.id,
 			Name:         sc.name,
