@@ -18,14 +18,53 @@ your phone. The phone stays the SMS/RCS endpoint.
 
 Design: [`docs/architecture.md`](docs/architecture.md). Security model: [`docs/security.md`](docs/security.md).
 
-## Run
+## Install
+
+Download an installer from this repository's GitHub Releases page: a Flatpak bundle or a
+tar.gz for Linux amd64, or a universal `.dmg` for macOS 13 or later. Each release lists the
+install steps, the macOS first-launch caveat (the app is ad-hoc signed, not notarized) and how
+to verify the download with `SHA256SUMS` and `gh attestation verify`
+([`packaging/release-notes.md`](packaging/release-notes.md)). To build it yourself, see **Build
+from source and run** below.
+
+## Using it
+
+- **Pairing.** The app first explains what pairing involves (**I understand, continue**). You
+  sign in to messages.google.com in a private browser window, copy its `config` request
+  "as cURL", paste it into the app's masked field and click **Connect**, then tap on your
+  phone the emoji the app shows. Each computer pairs separately.
+- **Use here.** Only one computer is active at a time. The app always starts paused, showing
+  the messages saved on this computer, and never connects by itself. **Use here** makes this
+  computer the active one; the phone confirms, and whichever other computer or browser was
+  active is paused. While paused you can read but not send.
+- **Offline.** Without the network the status bar shows "Offline, showing saved messages";
+  messages you write are queued and sent when the app reconnects.
+- **Not confirmed.** A message the app cannot confirm reached the phone is marked "Not
+  confirmed. It may already have been sent, check your phone." Resending it asks first.
+- **Memory only.** When the encrypted cache cannot be used, a banner says "Messages are not
+  saved on this device for this session" and nothing is written to disk.
+- **Account menu.** **Clear local cache** deletes the messages saved on this computer and keeps
+  you paired. **Log out** unpairs this computer and deletes them. Both warn before losing
+  queued messages.
+- Contact photos appear on pinned conversations; the list shows initials. Pins stay on this
+  computer.
+
+## Build from source and run
 
 ```sh
 make run
 ```
 
-That is the single command. On an immutable distro (Fedora Silverblue/Kinoite, Bazzite...),
-run it inside the toolbox or distrobox that has the prerequisites below, for example
+That is the single command. Without `make`, the plain Go commands do the same:
+
+```sh
+go run ./cmd/messages-native                        # run
+go build -o bin/messages-native ./cmd/messages-native
+go test ./...                                       # CI runs it with -race under xvfb on Linux
+```
+
+Building and testing need only the prerequisites below: no account, no cloud service, no
+particular host. On an immutable distro (Fedora Silverblue/Kinoite, Bazzite...), run it inside the toolbox or distrobox that has the prerequisites below, for example
 `distrobox enter <box> -- make run`.
 
 Other targets: `make build` (binary in `bin/`), `make release` (stripped, `-trimpath`),
@@ -100,5 +139,9 @@ Apache 2.0 (`internal/ui/emoji/noto/LICENSE-APACHE`).
 
 ## Working on it
 
-This project was started from AgentsRoom. The architecture decisions and the security rules
-the agents must follow are in `AGENTS.md`. The code is local: push it to the git host you prefer.
+The architecture decisions are in [`docs/architecture.md`](docs/architecture.md) and the
+security rules every change must follow are in [`docs/security.md`](docs/security.md) and
+`AGENTS.md`. Before sending a change, run `make vet check-rules test` (or the plain `go vet ./...`
+and `go test -race ./...`, plus `scripts/check-rules.sh`); CI runs the same checks on Linux and
+macOS. [`docs/sprite-dev.md`](docs/sprite-dev.md) describes optional remote-build tooling the
+maintainers use; you do not need it.

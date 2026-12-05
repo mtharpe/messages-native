@@ -6,6 +6,8 @@ Security rules followed: `docs/security.md` R-SC-1 to R-SC-4, R-CO-3 (the app co
 
 Before pushing, merging, or publishing a release, complete the [release review checklist](release-review-checklist.md), including its attribution checks.
 
+What still stands between this pipeline and a public v1: [release-readiness.md](release-readiness.md).
+
 ## 1. Workflows
 
 | File | Trigger | Does |

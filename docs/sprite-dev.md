@@ -1,7 +1,15 @@
-# Builds and tests on a Fly.io Sprite
+# Optional: builds and tests on a Fly.io Sprite (maintainers' tooling)
 
-Go builds, test suites and other heavy commands run on the Sprite `messages-native`
-(org `tharpe-technology`), not on the dev machine. CI on GitHub Actions is unchanged.
+> **Optional contributor tooling.** This page describes the current maintainers' own remote
+> build setup on Fly.io. You do not need it, a Fly.io account or access to the
+> `tharpe-technology` organization to build, run, test or release Messages Native: the public
+> path is plain `go build` / `go test` (or `make`), described in the README under
+> **Build from source and run**, and GitHub Actions CI. Nothing in the app or its installers
+> depends on it.
+
+For the maintainers, Go builds, test suites and other heavy commands run on the Sprite
+`messages-native` (org `tharpe-technology`), not on the dev machine. CI on GitHub Actions is
+unchanged.
 
 ## One command
 
