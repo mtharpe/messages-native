@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"messages-native/internal/cache"
 	"messages-native/internal/config"
 	"messages-native/internal/domain"
 )
@@ -57,24 +59,38 @@ func gaiaSessionBlob(t *testing.T) []byte {
 	return blob
 }
 
-// appDirs points every directory the app or a library may write to at a
-// fresh root: home, XDG data/config/cache/state/runtime and temp.
-func appDirs(t *testing.T) string {
+// appDirEnv makes, under root, every directory the app or a library may
+// write to (home, XDG data/config/cache/state/runtime, temp) and returns the
+// environment that points at them.
+func appDirEnv(t *testing.T, root string) map[string]string {
 	t.Helper()
-	root := t.TempDir()
-	for env, sub := range map[string]string{
+	env := map[string]string{}
+	for name, sub := range map[string]string{
 		"HOME": "home", "XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_CACHE_HOME": "cache",
 		"XDG_STATE_HOME": "state", "XDG_RUNTIME_DIR": "runtime", "TMPDIR": "tmp",
 	} {
 		dir := filepath.Join(root, sub)
 		must(t, os.MkdirAll(dir, 0o700))
-		t.Setenv(env, dir)
+		env[name] = dir
+	}
+	return env
+}
+
+// appDirs points this process at a fresh appDirEnv root.
+func appDirs(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, dir := range appDirEnv(t, root) {
+		t.Setenv(name, dir)
 	}
 	return root
 }
 
 // captureOutput sends this process's stdout and stderr to a file under root
-// until the returned func runs, so log lines are scanned with the files.
+// until the returned func runs, so log lines are scanned with the files. It
+// sees writes made through os.Stdout and os.Stderr only, not a logger that
+// kept the old writer at init (log, a zerolog writer) or writes to fd 1 or 2.
+// Nothing in app or fake logs today; the panic test covers the fd output.
 func captureOutput(t *testing.T, root string) (restore func()) {
 	t.Helper()
 	f, err := os.Create(filepath.Join(root, "process-output.log"))
@@ -111,6 +127,7 @@ func TestGaiaCookiesNeverReachDiskOrOutput(t *testing.T) {
 	drain(t, updates)
 	h.waitReady()
 	eventually(t, "the Gaia session saved", func() bool { return bytes.Equal(h.secrets.saved(), blob) })
+	assertPasteReachedTheMessenger(t, h.spy.gaiaCalls())
 	h.stop()
 	if !bytes.Contains(h.secrets.saved(), []byte(gaiaDiskCanaries["SID"])) {
 		t.Fatal("the keychain stand-in does not hold the canaries: the scan would prove nothing")
@@ -119,6 +136,7 @@ func TestGaiaCookiesNeverReachDiskOrOutput(t *testing.T) {
 		t.Fatalf("cache.db was not written under the scanned root: %v", err)
 	}
 	scanAppDirs(t, root, "paired, after quit")
+	scanCacheRecords(t, h)
 
 	c = h.start() // a launch restores the session from the keychain, paused
 	c.UseHere()
@@ -129,6 +147,62 @@ func TestGaiaCookiesNeverReachDiskOrOutput(t *testing.T) {
 	restore()
 	scanAppDirs(t, root, "after logout")
 }
+
+// assertPasteReachedTheMessenger: each attempt handed over the 7 allow-listed
+// canaries and not the dropped one, so the scan follows real cookie values.
+func assertPasteReachedTheMessenger(t *testing.T, calls []map[string]string) {
+	t.Helper()
+	if len(calls) != 2 {
+		t.Fatalf("%d pairing attempts reached the Messenger, want 2", len(calls))
+	}
+	for _, got := range calls {
+		if len(got) != len(gaiaDiskCanaries) {
+			t.Fatalf("an attempt got %d cookies, want %d", len(got), len(gaiaDiskCanaries))
+		}
+		for name, value := range gaiaDiskCanaries {
+			if got[name] != value {
+				t.Fatalf("an attempt did not get the %s canary", name)
+			}
+		}
+		if leaks := findCanaries("handover", fmt.Append(nil, got), map[string]string{"NID": gaiaDroppedCanary}); len(leaks) > 0 {
+			t.Fatal("the dropped NID cookie reached the Messenger")
+		}
+	}
+}
+
+// scanCacheRecords opens the quit app's cache with its key and scans every
+// decrypted record: a sealed leak (R-CA-10) is invisible to the byte scan.
+func scanCacheRecords(t *testing.T, h *harness) {
+	t.Helper()
+	h.keys.mu.Lock()
+	key := slices.Clone(h.keys.key)
+	h.keys.mu.Unlock()
+	store, err := cache.Open(h.dir, key)
+	must(t, err)
+	defer func() { must(t, store.Close()) }()
+	convs, err := store.Conversations(cacheScanLimit)
+	must(t, err)
+	records := []any{convs}
+	for _, conv := range convs {
+		msgs, err := store.Messages(conv.ID, nil, cacheScanLimit)
+		must(t, err)
+		records = append(records, msgs)
+	}
+	outbox, err := store.Outbox()
+	must(t, err)
+	pins, err := store.PinOverrides()
+	must(t, err)
+	records = append(records, outbox, pins)
+	dump, err := json.Marshal(records)
+	must(t, err)
+	if len(convs) == 0 {
+		t.Fatal("the cache holds no conversation: the record scan would prove nothing")
+	}
+	failOnLeaks(t, findCanaries("decrypted cache records", dump, allGaiaCanaries()))
+}
+
+// cacheScanLimit reads every record the fake's seed can produce.
+const cacheScanLimit = 10_000
 
 func scanAppDirs(t *testing.T, root, when string) {
 	t.Helper()
@@ -151,7 +225,10 @@ func TestGaiaPanicOutputCarriesNoCookie(t *testing.T) {
 	}
 	root := t.TempDir()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGaiaPanicOutputCarriesNoCookie$", "-test.count=1")
-	cmd.Env = append(os.Environ(), panicChildEnv+"=1", "GOTRACEBACK=all", "XDG_CACHE_HOME="+root, "TMPDIR="+root, "HOME="+root)
+	cmd.Env = append(os.Environ(), panicChildEnv+"=1", "GOTRACEBACK=all")
+	for name, dir := range appDirEnv(t, root) {
+		cmd.Env = append(cmd.Env, name+"="+dir)
+	}
 	out, err := cmd.CombinedOutput()
 	t.Logf("child output %d bytes", len(out))
 	if err == nil || !bytes.Contains(out, []byte("panic: forced panic while Gaia cookies are held")) {
@@ -172,6 +249,9 @@ func gaiaPanicChild(t *testing.T) {
 	c.gaia.mu.Lock()
 	held := c.gaia.cookies
 	c.gaia.mu.Unlock()
+	if held.Len() != len(gaiaDiskCanaries) { // else the panic would format nothing
+		t.Fatalf("the Controller holds %d cookies, want %d", held.Len(), len(gaiaDiskCanaries))
+	}
 	go func() {
 		panic(fmt.Errorf("forced panic while Gaia cookies are held: %v %+v %#v %s %q", held, held, held, held, held))
 	}()
