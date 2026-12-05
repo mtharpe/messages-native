@@ -19,15 +19,24 @@ const (
 
 // Maintain evicts over the caps, then compacts if a deletion left old
 // ciphertext in free pages (R-CA-8) or the file is mostly free space.
+// Either way it ends with a fresh mapping of the file, so the pages eviction
+// read do not stay resident (residency.go, #25).
 func (s *boltStore) Maintain() error {
 	if err := s.evict(s.limits); err != nil {
 		return err
 	}
 	need, err := s.needsCompaction()
-	if err != nil || !need {
+	if err != nil {
 		return err
 	}
-	return s.compact()
+	if !need {
+		return s.releaseMapping()
+	}
+	if err := s.compact(); err != nil { // success reopens: a fresh mapping
+		_ = s.releaseMapping() // a copy that failed early left the old one
+		return err
+	}
+	return nil
 }
 
 func (s *boltStore) needsCompaction() (need bool, err error) {

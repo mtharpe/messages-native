@@ -174,6 +174,13 @@ func (s *boltStore) inRealBytes(tx *bolt.Tx, stats []*threadStat, limit caps) ca
 	for _, t := range stats {
 		estimated += t.bytes
 	}
+	// bbolt's in-use bytes never exceed the file's high-water mark. When even
+	// that fits under the cap, the cap is reached only if the estimate is
+	// over it, so the conversion changes no decision: skip the page walk
+	// that Stats does over every bucket (#25).
+	if tx.Size() <= int64(limit.bytes) {
+		return limit
+	}
 	real := 0
 	for _, name := range dataBuckets {
 		st := tx.Bucket(name).Stats() // includes nested buckets
