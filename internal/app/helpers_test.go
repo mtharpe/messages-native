@@ -158,6 +158,7 @@ type spyMessenger struct {
 	gaiaSeen                  []map[string]string // a copy of the cookies of each StartGaiaPairing
 	closed                    atomic.Bool         // Close was called
 	closedBlob                []byte              // optional final SessionBlob after Close
+	pairedBlob                []byte              // optional SessionBlob while paired (a Gaia session with its jar)
 	sends                     atomic.Int32        // SendText calls
 }
 
@@ -186,7 +187,11 @@ func (m *spyMessenger) SessionBlob() (domain.SessionData, error) {
 	if m.closed.Load() && m.closedBlob != nil {
 		return slices.Clone(m.closedBlob), nil
 	}
-	return m.Messenger.SessionBlob()
+	blob, err := m.Messenger.SessionBlob()
+	if err == nil && m.pairedBlob != nil {
+		return slices.Clone(m.pairedBlob), nil
+	}
+	return blob, err
 }
 
 // thumbsFunc scripts the phone's contact photos for one call.
