@@ -86,6 +86,12 @@ expect_ok "tampered: create" create "$d" false
 printf 'changed' >"$d/dist/$flatpak"
 expect_fail "linux-only: verify refuses a changed installer" verify "$d" false
 
+d="$(fixture platforms false false)"
+expect_ok "platforms: create" create "$d" false
+jq '.platforms = ["linux","macos"]' "$d/evidence/provenance.json" >"$d/provenance.tmp"
+mv "$d/provenance.tmp" "$d/evidence/provenance.json"
+expect_fail "linux-only: verify refuses a manifest whose platforms field was changed" verify "$d" false
+
 # Linux and macOS (the later signed release).
 d="$(fixture both true true)"
 expect_ok "linux+macos: create" create "$d" true

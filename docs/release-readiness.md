@@ -67,7 +67,9 @@ These belong to the release that sets `RELEASE_MACOS=true`.
 - **Real-Mac launch before Publish.** `validate-macos` records `guiLaunch:
   not-tested-hosted-NSGL`: no job opens the app on macOS. Download the drafted DMG on a real
   Mac, open it and reach the pairing screen before clicking Publish.
-- **Release notes:** add the macOS install section back, without any Gatekeeper workaround.
+- **Release notes:** `packaging/release-notes.md` is static. Remove "No macOS build in this
+  release" and the Linux-only intro sentence, and add the macOS install section back, without
+  any Gatekeeper workaround.
 
 ### Nice to have
 
