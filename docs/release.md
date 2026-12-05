@@ -15,13 +15,15 @@ What still stands between this pipeline and a public v1: [release-readiness.md](
 | `.github/workflows/ci.yml` | push to `main`, pull request, and called by the release | `test` on Ubuntu 24.04 and macOS 15 (gofmt, vet, forbidden-pattern grep, `go test -race` under xvfb on Linux, a release build), and `security` (`govulncheck`, `gitleaks` on the full history) |
 | `.github/workflows/release.yml` | tag push `vX.Y.Z[-pre]`, or manual dry run on `main` | `guard` → `verify` (= ci.yml) → builds → installers → validation/evidence → tag-only `publish` |
 
+**v1 is Linux-only (user decision, 2026-12-05, #40).** The macOS jobs stay in `release.yml` but run only when the repository variable `RELEASE_MACOS` is exactly `true`; unset or `false` means off, and any other value makes `guard` fail. `guard` reads the variable once and every later job follows its `macos` output, so a run cannot mix modes. With it off, no macOS job runs (and the `release-macos` Environment is never requested), the evidence and the draft release hold only the tar.gz and the Flatpak, and `provenance.json` records `"platforms": ["linux"]`. Turn it on only with the signed and notarized macOS release.
+
 Release flow:
 
 ```
 tag push vX.Y.Z (or manual workflow_dispatch on main only)
   guard -> verify (all CI gates)
     -> build/package Linux tar.gz + Flatpak -> validate contents, deps, install and window launch --+
-    -> build both macOS architectures -> package universal DMG -> validate mount, copy-install, signature+
+    -> [RELEASE_MACOS=true only] build both macOS architectures -> package universal DMG -> validate ---+
                                                                                                      |
                        release-evidence (checksums + manifest + signed attestations) <---------------+
                          -> tag only: publish DRAFT GitHub Release with installers and evidence
@@ -55,7 +57,7 @@ Runner labels are pinned (no `-latest`), so an image migration never changes a r
 - The tar.gz is reproducible (sorted entries, fixed owner, mode and mtime from the commit date). The Flatpak and dmg are not: they pull the latest Flathub runtime, or run `hdiutil`, so they are covered by the checksums and attestation instead.
 - Every installer wraps **the same binary** that CI built and tested (Flatpak and tar.gz share it; the .dmg joins the two macOS builds). Nothing is rebuilt at packaging time.
 - Outputs from both tag runs and manual dry runs: `SHA256SUMS`, a `provenance.json` manifest with the exact commit, ref, workflow run, installer names and SHA-256 digests, and a signed SLSA build provenance attestation for each installer (Sigstore, through GitHub). The metadata and validation summaries are uploaded as `validation-evidence`; tag releases also include `SHA256SUMS` and `provenance.json`.
-- Before draft creation, the publish job checks that its downloaded directory contains exactly the three versioned installers, verifies them against the same-run `SHA256SUMS`, and compares their actual digests with the provenance subjects and workflow identity.
+- Before draft creation, the publish job checks that its downloaded directory contains exactly the versioned installers of the run's platforms (two for Linux-only, three with macOS), verifies them against the same-run `SHA256SUMS`, and compares their actual digests with the provenance subjects and workflow identity.
 - The release is created as a **draft**. A human reads the notes and clicks Publish. Turn on "Immutable releases" in the repository settings so a published release's assets and tag can never be replaced.
 - Third parties reached at build time, all signature-checked by their tools: Ubuntu apt mirrors, the Flathub runtime (OSTree GPG), the Go module proxy and checksum database.
 
@@ -90,7 +92,7 @@ A signed bundle also unlocks security finding F1 (`docs/security.md` §5): the d
 
 Decided by the user (2026-11-28):
 1. The repository is **public**, default branch `main`. DevOps does not create or push it; the user does.
-2. macOS ships **ad-hoc signed** for now. The Developer ID and notarization path stays in `package-macos.sh` but is inactive until the six secrets exist.
+2. ~~macOS ships **ad-hoc signed** for now.~~ Superseded on 2026-12-05 (#40): **v1 ships Linux only**, the Flatpak and the tar.gz with `SHA256SUMS` and Sigstore provenance. The macOS DMG is held until Developer ID signing and notarization are set up, after v1; then set `RELEASE_MACOS=true`. The signing path stays in `package-macos.sh`.
 3. Linux ships **Flatpak + tar.gz** only, no .deb.
 4. The app icon is a **generated placeholder** (`packaging/icons/dev.messagesnative.app.png`, a plain speech bubble). Replace the file when real artwork exists; nothing else changes.
 5. The licence is **AGPL-3.0-only**.
@@ -142,7 +144,7 @@ The release workflow validates the exact artifacts after packaging and before ei
 - After Publish: do not move or reuse the tag. Mark the release as pre-release or delete it (`gh release delete vX.Y.Z --cleanup-tag`, unless immutable releases blocks it), then ship `vX.Y.(Z+1)` from a fix. Users keep the Flatpak or dmg they have; nothing in the app phones home to update (R-CO-3), so a withdrawn release does not affect installed copies.
 - Pipeline changes themselves are ordinary commits: revert the PR.
 
-**Watch after the first release:** that the three installers install and start on a clean machine (Fedora with Flatpak, a Mac on macOS 13 to 15), that the keychain item is created (Secret Service in the Flatpak sandbox is the one most likely to need a permission tweak), and the size of each file.
+**Watch after the first release:** that the two Linux installers install and start on a clean machine (Fedora with Flatpak, and a distro using the tar.gz), that the keychain item is created (Secret Service in the Flatpak sandbox is the one most likely to need a permission tweak), and the size of each file.
 
 ## 7. Known risks and what is not verified yet
 
@@ -153,5 +155,7 @@ validation evidence (#36). It did not create a tag or GitHub Release. The hosted
 macOS runner did not validate GUI launch or Gatekeeper acceptance; physical-Mac
 launch, notarization, #18 real-phone testing, #24 Mac benchmarks and the final
 #25 memory check remain outside that result.
+Since #40 (2026-12-05) a dry run with `RELEASE_MACOS` unset builds no macOS
+asset; the `d400b20` result above predates that switch.
 
 Costs: public repository, hosted runners, all free. Private repository: Linux minutes are 1x and macOS 10x of the plan's allowance; a release run uses about 40 macOS minutes.

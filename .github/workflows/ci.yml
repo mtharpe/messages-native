@@ -53,6 +53,9 @@ jobs:
         run: make vet
       - name: Forbidden patterns
         run: make check-rules
+      - name: Release evidence scripts (Linux-only and Linux + macOS modes)
+        if: runner.os == 'Linux'
+        run: bash scripts/release-evidence-test.sh
       - name: Test (Linux, under xvfb for the UI tests)
         if: runner.os == 'Linux'
         run: xvfb-run -a make test

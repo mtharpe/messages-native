@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fail closed unless the release directory matches its same-run evidence.
 # Usage: verify-release-evidence.sh <artifact-dir> <evidence-dir> <version>
+# RELEASE_MACOS=true expects the Linux and macOS installers; false expects Linux only.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -17,12 +18,22 @@ version="$3"
 : "${EVIDENCE_RUN_ID:?required}"
 : "${EVIDENCE_RUN_ATTEMPT:?required}"
 : "${EVIDENCE_WORKFLOW:?required}"
+case "${RELEASE_MACOS:?required}" in
+  true) platforms='["linux","macos"]' ;;
+  false) platforms='["linux"]' ;;
+  *)
+    echo "RELEASE_MACOS must be 'true' or 'false'" >&2
+    exit 2
+    ;;
+esac
 
 expected_assets=(
   "messages-native_${version}_linux_amd64.tar.gz"
   "messages-native_${version}_linux_amd64.flatpak"
-  "messages-native_${version}_macos_universal.dmg"
 )
+if [[ "$RELEASE_MACOS" == true ]]; then
+  expected_assets+=("messages-native_${version}_macos_universal.dmg")
+fi
 mapfile -t expected_assets < <(printf '%s\n' "${expected_assets[@]}" | sort)
 mapfile -t actual_assets < <(find "$dist" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
 [[ "${actual_assets[*]}" == "${expected_assets[*]}" ]] || {
@@ -56,8 +67,10 @@ jq -e \
   --arg runId "$EVIDENCE_RUN_ID" \
   --arg runAttempt "$EVIDENCE_RUN_ATTEMPT" \
   --arg workflow "$EVIDENCE_WORKFLOW" \
+  --argjson platforms "$platforms" \
   --argjson subjects "$subjects" \
-  '.version == $version and .commit == $commit and .ref == $ref and
+  '.platforms == $platforms and ([.validation[].platform] | sort) == $platforms and
+   .version == $version and .commit == $commit and .ref == $ref and
    .repository == $repository and .runId == $runId and
    .runAttempt == $runAttempt and .workflow == $workflow and
    (.subjects | sort_by(.name)) == ($subjects | sort_by(.name))' \

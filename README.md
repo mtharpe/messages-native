@@ -20,10 +20,10 @@ Design: [`docs/architecture.md`](docs/architecture.md). Security model: [`docs/s
 
 ## Install
 
-Download an installer from this repository's GitHub Releases page: a Flatpak bundle or a
-tar.gz for Linux amd64, or a universal `.dmg` for macOS 13 or later. Each release lists the
-install steps, the macOS first-launch caveat (the app is ad-hoc signed, not notarized) and how
-to verify the download with `SHA256SUMS` and `gh attestation verify`
+Download an installer from this repository's GitHub Releases page. Version 1 is for **Linux
+amd64**: a Flatpak bundle or a tar.gz. A macOS release will follow once it is signed and
+notarized by Apple; until then macOS users can build from source. Each release lists the
+install steps and how to verify the download with `SHA256SUMS` and `gh attestation verify`
 ([`packaging/release-notes.md`](packaging/release-notes.md)). To build it yourself, see **Build
 from source and run** below.
 
@@ -87,6 +87,7 @@ Go **1.27.4** (see `.go-version`; 1.27 or newer) and a C compiler (Fyne uses cgo
 | macOS 13+ | `xcode-select --install`, then Go from go.dev or Homebrew |
 
 Supported targets: Linux amd64 (arm64 best effort), and macOS 13 or later on arm64 and amd64.
+Released installers are Linux-only for v1; on macOS, build from source for now.
 
 ## Privacy and security
 

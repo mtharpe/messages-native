@@ -1,6 +1,6 @@
 ## What this is
 
-Messages Native is a native (not Electron) desktop client for Google Messages on Linux and macOS. It works with the Google Messages app on your Android phone: the phone stays the SMS/RCS endpoint, and this computer is a paired screen for it. It is **not affiliated with Google** and uses none of Google's branding.
+Messages Native is a native (not Electron) desktop client for Google Messages. This release is for **Linux**; a macOS build will follow once it is signed and notarized by Apple. It works with the Google Messages app on your Android phone: the phone stays the SMS/RCS endpoint, and this computer is a paired screen for it. It is **not affiliated with Google** and uses none of Google's branding.
 
 ## Pairing
 
@@ -41,12 +41,10 @@ The first install also downloads the Flatpak runtime from Flathub. You need a Se
 
 **Linux, tar.gz** (any distro with the usual GL and X11 or Wayland libraries): unpack it and run `./messages-native`.
 
-**macOS 13 or later** (Apple silicon and Intel): open `messages-native_@VERSION@_macos_universal.dmg` and drag the app to Applications. The app is only **ad-hoc signed**, not notarized, so macOS blocks the first launch. Check the download first (see below), then open System Settings > Privacy & Security and choose **Open Anyway** next to the message about "Messages Native". You can also run `xattr -dr com.apple.quarantine "/Applications/Messages Native.app"`, but only after verifying the download, because that removes Gatekeeper's check.
-
 ## Verify your download
 
 ```sh
-sha256sum -c SHA256SUMS --ignore-missing        # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify <file> --repo @REPO@
 ```
 
@@ -54,6 +52,7 @@ The attestation proves the file was built by this repository's release workflow 
 
 ## Known limits
 
+- No macOS build in this release. It will come as a signed, notarized app.
 - Linux arm64 is not built yet.
 - The app has not had a full end-to-end run against a real phone on every platform. Treat it as experimental and keep your phone's Messages app as your main client.
 - Out of scope for this version: attachments and media, new conversations, search, notifications, group management, packaging beyond the files listed above.
