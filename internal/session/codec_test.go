@@ -69,12 +69,12 @@ func TestEncodeRejectsEmptyAndOversizedBlobs(t *testing.T) {
 	if _, err := encodeBlob(nil); !errors.Is(err, ErrEmptyBlob) {
 		t.Fatalf("empty: got %v, want ErrEmptyBlob", err)
 	}
-	incompressible := make([]byte, 4096)
+	incompressible := make([]byte, maxStoredLen) // its base64 alone is over the cap
 	if _, err := rand.Read(incompressible); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := encodeBlob(incompressible); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("4 KB random: got %v, want ErrTooLarge", err)
+		t.Fatalf("%d B random: got %v, want ErrTooLarge", maxStoredLen, err)
 	}
 	if _, err := encodeBlob(make([]byte, maxBlobLen+1)); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("over maxBlobLen: got %v, want ErrTooLarge", err)

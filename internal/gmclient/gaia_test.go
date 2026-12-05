@@ -23,6 +23,7 @@ import (
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 
 	"messages-native/internal/domain"
+	"messages-native/internal/session"
 )
 
 // canaryCookies: one canary value per allow-listed name (R-GA-10).
@@ -388,12 +389,11 @@ func TestGuardedProxyHonoursTheSystemProxyForAllowedHosts(t *testing.T) {
 // TestGaiaSessionBlobSize measures a Google-account session with a full,
 // rotated jar (7 pasted + 3 Google-set cookies, random values at real
 // lengths, so nothing compresses unfairly) through the keychain encoding:
-// "v1:" + base64(zlib(blob)) (internal/session, cap 2900), which go-keyring
+// "v1:" + base64(zlib(blob)) (internal/session, per-platform cap), which go-keyring
 // on macOS base64-encodes again into a `security -i` line capped at 4096 B
 // with about 90 B of command (R-KC-7).
 func TestGaiaSessionBlobSize(t *testing.T) {
 	const (
-		storedCap      = 2900 // session.maxStoredLen
 		macCommandCap  = 4096
 		macCommandText = 90
 	)
@@ -427,9 +427,9 @@ func TestGaiaSessionBlobSize(t *testing.T) {
 	stored := len("v1:") + base64.StdEncoding.EncodedLen(compressed.Len())
 	command := base64.StdEncoding.EncodedLen(stored) + macCommandText
 	t.Logf("Gaia session: blob %d B, stored %d B (cap %d), macOS command about %d B (cap %d, margin %.0f%%)",
-		len(blob), stored, storedCap, command, macCommandCap, 100*float64(macCommandCap-command)/macCommandCap)
-	if stored > storedCap {
-		t.Fatalf("stored value %d B over the %d B keychain cap", stored, storedCap)
+		len(blob), stored, session.MaxStoredLen, command, macCommandCap, 100*float64(macCommandCap-command)/macCommandCap)
+	if stored > session.MaxStoredLen {
+		t.Fatalf("stored value %d B over the %d B keychain cap", stored, session.MaxStoredLen)
 	}
 }
 

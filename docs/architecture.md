@@ -95,6 +95,19 @@ A single native Go binary for Linux and macOS:
    AES-256-GCM in a 0600 file under the user config directory. The keychain
    stays mandatory (no keychain means no persistence, R-KC-2), so this is not a
    "file fallback". It is applied on every platform, so there is one code path.
+   **Amended 2026-12-05 (#41).** The stored-value cap is per platform
+   (`internal/session/cap_*.go`): **Linux 16,384 characters** (the Secret
+   Service carries the value over D-Bus, with no small limit; about 5× the
+   worst measured Gaia session, and it still catches a runaway jar), and
+   **darwin 2,900** while it writes through `/usr/bin/security`. A Gaia
+   session with a 1 KB Tachyon token and a rotated 10-cookie jar stores about
+   3,100 characters, so on darwin it does not fit. The signed macOS release
+   must either move darwin to the Security framework (point 8, F1) with a
+   re-measured margin of at least 10 %, or turn on envelope encryption
+   (R-KC-8). Envelope encryption stays pre-approved and off. Over the cap,
+   `Save` fails with `ErrTooLarge`: memory-only for the run, with the R-KC-4
+   banner. This drops the old "enforced on every OS, so Linux CI catches a Mac
+   problem" property; the darwin-tagged size test on macOS CI replaces it.
 
 ## 4. v1 scope
 
@@ -971,18 +984,14 @@ New package `internal/gaiacookies` (no Fyne, no network), promoted from
 - **The blob** is `json.Marshal(AuthData)`, the cookie jar included. It goes in
   the same keychain item as today, as `base64(zlib(AuthData))` (§3.9), and
   nowhere else (R-GA-1). With no usable keychain (`ErrUnavailable`), the session
-  is memory-only. Measured in G2 with a rotated 10-cookie jar (random
-  values): 2,096 B raw, 2,055 B stored (cap 2,900 B), and the darwin command
-  is about 2,830 of 4,096 B (31 % margin). So envelope encryption (R-KC-8)
-  stays off for now; the R-KC-7 macOS size round-trip on a real Mac with a
-  full Gaia `AuthData` is still owed and confirms the margin. go-keyring on
-  darwin refuses a command over 4,096 bytes (`ErrSetDataTooBig`), and the blob
-  is base64-encoded twice, so a large jar can cross that limit. If the
-  round-trip shows little or no margin, the pre-approved §3.9 envelope
-  encryption is turned on (R-KC-8: a 256-bit key in the keychain, the session
-  in an AES-256-GCM 0600 file). The keychain stays mandatory. That is G2's
-  call, with the measured margin, and a protocol-engineer + security-engineer
-  sign-off.
+  is memory-only. Measured in #41 on the real save path (encodeBlob, then the
+  v2 machine binding; random values, worst of 20 draws): with the 7 pasted
+  cookies plus the 3 Google-set ones, 2,108 stored characters with a 300 B
+  Tachyon token, 3,104 with 1 KB and 7,248 with 4 KB. No real token length has
+  been measured yet. On Linux that leaves 81 % of the 16,384 cap at 1 KB; on
+  darwin a 1 KB token with a rotated jar is over its 2,900 cap. The cap is
+  therefore per platform, and the macOS path waits for the signed release
+  (§3 point 9, amended 2026-12-05). Envelope encryption (R-KC-8) stays off.
 - **Re-save on change (R-GA-6).** One save is always the whole jar, never a
   partial one. gmclient keeps a SHA-256 digest of the jar. It checks
   it every `config.CookieCheckInterval` (60 s), after `AuthTokenRefreshed`, and

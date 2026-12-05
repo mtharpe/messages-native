@@ -12,11 +12,12 @@ import (
 // §3.9, R-KC-7). The version prefix lets a later format be told apart.
 const blobPrefix = "v1:"
 
-// maxStoredLen caps the encoded value. go-keyring's macOS backend rejects a
-// `security` command over 4096 bytes; it base64-encodes our value again and
-// adds about 90 bytes of command, so about 3000 characters fit. The cap is
-// enforced on every OS so a size problem shows up in Linux CI, not on a Mac.
-const maxStoredLen = 2900
+// maxStoredLen caps the encoded value (bound or not). It is per platform
+// (cap_darwin.go, cap_other.go; ADR §3.9 as amended for #41): over it, Save
+// fails with ErrTooLarge and the session is memory-only for the run (R-KC-4).
+
+// MaxStoredLen is maxStoredLen, for size tests in other packages.
+const MaxStoredLen = maxStoredLen
 
 // maxBlobLen caps the decompressed size, so a tampered keychain value cannot
 // expand into a memory bomb. A real AuthData is about 1-3 KB.
