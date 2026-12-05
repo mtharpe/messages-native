@@ -30,12 +30,19 @@ Never paste tokens, QR URLs, phone numbers, names or message text into the repor
 The user has no throwaway phone. Security-engineer accepted a run on the **daily-driver phone** only with
 these conditions, after the user has heard and accepted the risk statement (held by chief-of-staff):
 
-**Current hold (2026-12-01):** the user chose to defer #18 until an encrypted host or swap setup is available.
-Do not change this host's swap, open a private browser for this test, access real cookies, or start the live run.
-The prior readiness answer is superseded. When the environment changes, obtain a fresh security verdict and
-readiness window. The old zram-only waiver remains suspended while disk-backed swap is active here.
-For context only: disabling swap moves pages back into RAM but does **not** securely erase bytes already written
-to the swapfile; do not inspect or copy it. No alternate waiver for active plaintext swap is approved.
+**Disk-swap waiver (E1W, 2026-12-05):** the 2026-12-01 hold is lifted. Asked through chief-of-staff whether to
+waive the active plaintext disk swap and approve the run, the user answered on 2026-12-05: "1. I dont care about
+this. 2. Approved". This host keeps `/var/swap/swapfile` (unencrypted disk) active next to `/dev/zram0`, and the
+disk has no full-disk encryption.
+**Residual risk the user accepted:** while the app runs, memory pages holding the pasted Google cookies, the
+session (Tachyon token, keys) and decrypted message text can be written to the swapfile in plaintext. They can
+stay there after the run, after logout and after a swapoff, until overwritten. Anyone who later reads this disk
+offline (theft, disposal, a backup or image of the swapfile) may recover them. Logout and revoking the
+private-browser session (§3 steps 1 and 5) end the cookies' and session's validity; they do not erase the copies.
+The waiver covers only this host's `/var/swap/swapfile`, active next to zram, for this run. Every other condition stays in force: E1's swap query
+must still succeed, no suspend or hibernate, E2, A–D and F–H. Do not change this host's swap during the run, and
+never inspect or copy the swapfile. Export `C2_DISK_SWAP_WAIVER=2026-12-05` in every terminal that runs
+`live-c2-check.sh`; any other value stops E1.
 
 - **A. Sends** go only to a note-to-self thread (the user's own number) or one person who agreed. Never a real contact.
 - **B. No screenshots,** screen recording or agent screenshot tools during the run: real names and messages are on screen.
@@ -47,12 +54,16 @@ to the swapfile; do not inspect or copy it. No alternate waiver for active plain
   - **E1.** `preflight`, the check immediately before cookie paste, and `endcheck` each require a successful
     `swapon` query showing only `/dev/zramN` devices. Any disk/non-zram swap, no zram, or failed query stops
     the gate. Do not open the private browser or local app before E1 is restored. No test data may enter before it.
+    Under the user's waiver (E1W above), `/var/swap/swapfile` next to at least one zram device is reported as
+    waived instead of stopping. Any other swap, no zram, a failed query, or a waiver value other than
+    `2026-12-05` still stops the gate.
   - **E2.** No snapshot or backup captures home during the run. The user pauses any backup tool (Déjà Dup, restic,
     timeshift…). The snapshot counts from `preflight` and `endcheck` must be **equal**. btrfs needs root, so the user
     runs `sudo btrfs subvolume list -s /var/home | wc -l` before and after (the script says so). If a snapshot or backup
     happened anyway: record **E-FAIL**, and the user deletes that snapshot, or the backup copy of
     `~/.cache/messages-native` and `~/.local/share/keyrings`.
-  - **E3.** The report states: "no full-disk encryption: E waived under E1–E2".
+  - **E3.** The report states: "no full-disk encryption: E waived under E1–E2; disk swap waived by the user on
+    2026-12-05 (E1W)".
 - **F. L5 build only** (the disk cache exists only while paired).
 - **G. The mandatory end sequence** is in §3, with a manual fallback if any step fails.
 - **H. Dropped:** the messages.google.com "Use here" step (it would disturb the user's real web session). The airplane-mode step stays optional.
@@ -66,8 +77,8 @@ clients, but only one is active at a time: their own Messages for web shows "Use
 **Dependency:** use the reviewed Gaia pairing and L5 cache fix on the exact build under test. Do not run
 an older QR build. Record the commit hash and a clean source state before the live run. If any gate is missing,
 stop and resolve it with security-engineer.
-These host commands are deferred until the user has an encrypted host/swap setup, a fresh security verdict,
-and a fresh readiness window. The preflight stops while the current swapfile is active. The reviewed M3
+These host commands run only in the readiness window chief-of-staff agrees with the user, with the disk-swap
+waiver exported (E1W, §0.1); without it the preflight stops while the current swapfile is active. The reviewed M3
 paused/Use here UI is also required for the restart check.
 C2.1 runs with `GODEBUG=netdns=go` (set by the script), so every DNS lookup shows up as an AF_INET(6) socket.
 
@@ -77,6 +88,7 @@ git rev-parse --short HEAD
 scripts/sprite.sh run 'bash scripts/c2-sprite-preconsent.sh'   # build and 35 s no-network check on the Sprite; no real cookies there
 mkdir -p bin && rm -f bin/c2-keychain   # remove an older test helper; a failed build then leaves no helper
 distrobox enter claude -- env PATH=/usr/local/bin:/usr/bin:/bin go build -o bin/c2-keychain ./cmd/c2-keychain
+export C2_DISK_SWAP_WAIVER=2026-12-05   # E1W, §0.1: the user's disk-swap waiver; also in terminal B
 ./scripts/live-c2-check.sh preflight   # on the HOST: RAM available, E1, snapshots, all four keychain entries 0, cache absent
 distrobox enter claude -- env PATH=/usr/local/bin:/usr/bin:/bin make build   # local GUI binary from the same tree
 sudo btrfs subvolume list -s /var/home | wc -l   # the user runs it: note the count (E2)
@@ -131,7 +143,7 @@ protocol-engineer.
 1. In the app: Account menu › **Log out…** › confirm (C2.9).
 2. `./scripts/live-c2-check.sh endcheck` (host), plus the user's `sudo btrfs subvolume list -s /var/home | wc -l`:
    snapshot counts equal to preflight (E2); all four keychain entries 0 bytes; `cache dir: absent`;
-   `core dumps of messages-native: 0`; E1 shows zram only. A failed E1/endcheck is **E-FAIL**, even if the
+   `core dumps of messages-native: 0`; E1 shows zram only, or disk swap waived (E1W). A failed E1/endcheck is **E-FAIL**, even if the
    app logout succeeded. Continue all cleanup steps.
 3. `./scripts/live-c2-check.sh cleanup` (removes the trace).
 4. On the phone: Messages › Device pairing: this computer is gone (C2.10). If it is still listed, remove it there.
@@ -158,7 +170,7 @@ A failed step 2 is still recorded as **C2.9 FAIL**, even when the fallback clean
 
 One line per check: `C2.n PASS|FAIL: <redacted evidence>`, for example
 `C2.1 PASS: 0 internet sockets before Connect, 14 after` or `C2.9 PASS: keychain 0/0/0/0 bytes, cache.db absent`.
-Include the line "no full-disk encryption: E waived under E1–E2" (E3), and the E2 counts before and after.
+Include the line "no full-disk encryption: E waived under E1–E2; disk swap waived by the user on 2026-12-05 (E1W)" (E3), and the E2 counts before and after.
 If E1 or endcheck fails, report **E-FAIL** and all cleanup results; do not describe the run as clean.
 Answer the #13 question explicitly (C2.7) to go-core-engineer.
 

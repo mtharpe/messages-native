@@ -19,6 +19,8 @@ cat > "$test_dir/swapon" <<'SH'
 #!/usr/bin/env bash
 case ${C2_TEST_SWAP:-zram} in
   disk) printf '/dev/zram0\n/var/swap/swapfile\n' ;;
+  disk-only) echo /var/swap/swapfile ;;
+  other-disk) printf '/dev/zram0\n/var/swap/swapfile\n/dev/sda2\n' ;;
   error) exit 2 ;;
   none) exit 0 ;;
   *) echo /dev/zram0 ;;
@@ -40,6 +42,20 @@ fi
 for swap_case in error none; do
   if C2_TEST_SWAP="$swap_case" bash "$test_dir/scripts/live-c2-check.sh" e1 >/dev/null; then
     echo "E1 accepted $swap_case swap state" >&2
+    exit 1
+  fi
+done
+# The user's disk-swap waiver (E1W) lets disk swap through only when named exactly.
+C2_TEST_SWAP=disk C2_DISK_SWAP_WAIVER=2026-12-05 bash "$test_dir/scripts/live-c2-check.sh" preflight >/dev/null
+for waiver in yes 2026-12-06 true; do
+  if C2_TEST_SWAP=disk C2_DISK_SWAP_WAIVER="$waiver" bash "$test_dir/scripts/live-c2-check.sh" e1 >/dev/null; then
+    echo "E1 accepted disk swap under waiver value $waiver" >&2
+    exit 1
+  fi
+done
+for swap_case in error disk-only other-disk; do
+  if C2_TEST_SWAP="$swap_case" C2_DISK_SWAP_WAIVER=2026-12-05 bash "$test_dir/scripts/live-c2-check.sh" e1 >/dev/null; then
+    echo "E1 accepted $swap_case swap state under the waiver" >&2
     exit 1
   fi
 done
@@ -65,6 +81,7 @@ if C2_TEST_SWAP=disk bash "$test_dir/scripts/live-c2-check.sh" endcheck >/dev/nu
   echo "endcheck accepted disk swap" >&2
   exit 1
 fi
+C2_TEST_SWAP=disk C2_DISK_SWAP_WAIVER=2026-12-05 bash "$test_dir/scripts/live-c2-check.sh" endcheck >/dev/null
 if C2_TEST_SWAP=error bash "$test_dir/scripts/live-c2-check.sh" endcheck >/dev/null; then
   echo "endcheck accepted failed swap query" >&2
   exit 1

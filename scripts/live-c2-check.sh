@@ -55,9 +55,18 @@ cmd_ram() {
 }
 
 # E1 must be checked at preflight, immediately before cookie paste, and at
-# endcheck. Only named zram devices satisfy the daily-driver waiver.
+# endcheck. Only named zram devices satisfy the daily-driver waiver. The user's
+# disk-swap waiver (runbook §0.1, E1W) is used only when C2_DISK_SWAP_WAIVER
+# names its exact date: then this host's one swapfile may be active next to
+# zram and is reported as waived. Any other swap, or no zram, still stops.
+DISK_SWAP_WAIVER_DATE="2026-12-05"
+WAIVED_SWAPFILE="/var/swap/swapfile"
 cmd_e1() {
-  local active_swap name zram_count=0 other_swap=0
+  local active_swap name zram_count=0 waived_swap=0 other_swap=0 waiver="${C2_DISK_SWAP_WAIVER:-}"
+  if [[ -n $waiver && $waiver != "$DISK_SWAP_WAIVER_DATE" ]]; then
+    echo "E1 disk-swap waiver: unrecognised value (stop)"
+    return 1
+  fi
   if ! active_swap=$(swapon --show=NAME --noheadings 2>/dev/null); then
     echo "E1 swap query unavailable (stop)"
     return 1
@@ -66,6 +75,8 @@ cmd_e1() {
     [[ -n $name ]] || continue
     if [[ $name =~ ^/dev/zram[0-9]+$ ]]; then
       zram_count=$((zram_count + 1))
+    elif [[ -n $waiver && $name == "$WAIVED_SWAPFILE" ]]; then
+      waived_swap=1
     else
       other_swap=1
     fi
@@ -74,6 +85,10 @@ cmd_e1() {
   if [[ $zram_count -eq 0 || $other_swap -ne 0 ]]; then
     echo "E1 disk/non-zram swap: PRESENT or zram absent (stop)"
     return 1
+  fi
+  if [[ $waived_swap -ne 0 ]]; then
+    echo "E1 disk swap: PRESENT, waived by the user on $DISK_SWAP_WAIVER_DATE (E1W; state it in the report)"
+    return 0
   fi
   echo "E1 disk/non-zram swap: none"
 }
