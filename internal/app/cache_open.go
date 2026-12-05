@@ -47,6 +47,8 @@ func (c *Controller) swapStore(next cache.Store) {
 		_ = old.Close() // ErrClosed after a Wipe is fine
 	}
 	c.loadPins() // overrides live in the cache: they follow it (ADR §12)
+	// Registered outside c.mu: a store already lost calls back at once.
+	next.OnUnavailable(func() { c.goWork(func() { c.storeLost(next) }) })
 }
 
 func (c *Controller) tryOpenCache() (cache.Store, bool) {

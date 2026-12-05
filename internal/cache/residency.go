@@ -9,9 +9,10 @@ package cache
 // is not charged to us) and only what the UI reads later comes back.
 
 // releaseMapping closes cache.db and reopens it, under the write lock so no
-// transaction or cursor holds a page of the old mapping. A failed close keeps
-// the store as it was; a failed reopen leaves it closed (memory mode from the
-// caller's point of view), as after a compaction.
+// transaction or cursor holds a page of the old mapping. bbolt 1.4 unmaps
+// the file and drops its lock even when Close returns an error, so the old
+// handle is never used again either way. A failed reopen loses the store for
+// this launch (reopen, lost.go).
 func (s *boltStore) releaseMapping() (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -19,9 +20,10 @@ func (s *boltStore) releaseMapping() (err error) {
 	if s.db == nil {
 		return ErrClosed
 	}
-	if err := s.db.Close(); err != nil {
+	closeErr := s.db.Close()
+	s.db = nil // closed even on error (bbolt DB.close)
+	if closeErr != nil {
 		return s.reopen(errClass("release mapping", ErrCacheUnavailable))
 	}
-	s.db = nil
 	return s.reopen(nil)
 }

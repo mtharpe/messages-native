@@ -22,6 +22,7 @@ const (
 // Either way it ends with a fresh mapping of the file, so the pages eviction
 // read do not stay resident (residency.go, #25).
 func (s *boltStore) Maintain() error {
+	defer s.lost.notify() // outside every lock: the owner may Close us
 	if err := s.evict(s.limits); err != nil {
 		return err
 	}
@@ -77,11 +78,12 @@ func (s *boltStore) compact() (err error) {
 	if err != nil {
 		return errClass("compact", ErrCacheUnavailable)
 	}
-	if err := s.db.Close(); err != nil {
+	closeErr := s.db.Close()
+	s.db = nil // closed even on error: bbolt unmaps and unlocks first
+	if closeErr != nil {
 		_ = os.Remove(tmp)
 		return s.reopen(errClass("compact", ErrCacheUnavailable))
 	}
-	s.db = nil
 	if err := os.Rename(tmp, s.path); err != nil {
 		_ = os.Remove(tmp)
 		return s.reopen(errClass("compact", ErrCacheUnavailable))
@@ -115,15 +117,19 @@ func (s *boltStore) writeCompacted() (string, error) {
 	return tmp, nil
 }
 
-// reopen reopens cache.db after a compaction attempt and returns cause. If
-// the file cannot be reopened, the store stays closed (memory mode from the
-// caller's point of view) and the reopen error wins.
+// reopen reopens cache.db after the old handle was closed and returns cause.
+// If the file cannot be reopened the store is lost for this launch: its key
+// is wiped at once, every later call returns ErrClosed, and Maintain tells
+// the owner (OnUnavailable) so it can fall back to memory. The file is left
+// as it is, and the reopen error wins.
 func (s *boltStore) reopen(cause error) error {
 	if s.db != nil {
 		return cause
 	}
-	db, err := openBolt(s.path, openNoFollow)
+	db, err := openBolt(s.path, s.opener)
 	if err != nil {
+		s.seal.destroy()
+		s.lost.markLost()
 		return err
 	}
 	s.db = db

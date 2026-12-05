@@ -170,10 +170,6 @@ func (s *boltStore) evictTx(tx *bolt.Tx, stats []*threadStat, limit caps) (bool,
 // would overstate the data twofold. The compacted file adds page slack plus
 // at most one bbolt allocation step (AllocSize, 16 MB, sparse until written).
 func (s *boltStore) inRealBytes(tx *bolt.Tx, stats []*threadStat, limit caps) caps {
-	estimated := 0
-	for _, t := range stats {
-		estimated += t.bytes
-	}
 	// bbolt's in-use bytes never exceed the file's high-water mark. When even
 	// that fits under the cap, the cap is reached only if the estimate is
 	// over it, so the conversion changes no decision: skip the page walk
@@ -181,11 +177,31 @@ func (s *boltStore) inRealBytes(tx *bolt.Tx, stats []*threadStat, limit caps) ca
 	if tx.Size() <= int64(limit.bytes) {
 		return limit
 	}
+	return scaleToReal(limit, estimatedBytes(stats), realInuseBytes(tx))
+}
+
+func estimatedBytes(stats []*threadStat) int {
+	total := 0
+	for _, t := range stats {
+		total += t.bytes
+	}
+	return total
+}
+
+// realInuseBytes walks every page of the data buckets (Stats includes nested
+// buckets). A variable so a test can prove when the walk is skipped.
+var realInuseBytes = func(tx *bolt.Tx) int {
 	real := 0
 	for _, name := range dataBuckets {
-		st := tx.Bucket(name).Stats() // includes nested buckets
+		st := tx.Bucket(name).Stats()
 		real += st.LeafInuse + st.BranchInuse
 	}
+	return real
+}
+
+// scaleToReal scales the byte cap by estimated/real when the data uses more
+// than the estimate.
+func scaleToReal(limit caps, estimated, real int) caps {
 	if estimated == 0 || real <= estimated {
 		return limit
 	}

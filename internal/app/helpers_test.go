@@ -293,8 +293,10 @@ type harness struct {
 	ctrl     *Controller
 	newSpy   func(paired bool) *spyMessenger
 	changes  atomic.Int32
-	openErrs []error      // Open results to return first, in order
-	offset   atomic.Int64 // the Controller's clock runs this far from the real one
+	openErrs []error // Open results to return first, in order
+	// wrapStore, when set, wraps each disk store the Controller opens.
+	wrapStore func(cache.Store) cache.Store
+	offset    atomic.Int64 // the Controller's clock runs this far from the real one
 }
 
 // advance moves the Controller's clock (negative: the clock moved back).
@@ -331,7 +333,11 @@ func (h *harness) start() *Controller {
 			if err != nil {
 				return nil, err
 			}
-			return loggingStore{Store: s, log: h.log}, nil
+			var st cache.Store = loggingStore{Store: s, log: h.log}
+			if h.wrapStore != nil {
+				st = h.wrapStore(st)
+			}
+			return st, nil
 		},
 	})
 	ctrl.Subscribe(func(view.Change) { h.changes.Add(1) })

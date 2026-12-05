@@ -48,6 +48,10 @@ type boltStore struct {
 	// the full sweep (set and cleared inside the eviction transaction).
 	sweepIndex bool
 	background sync.WaitGroup
+	// opener opens cache.db (openNoFollow); tests make a reopen fail.
+	opener func(string, int, os.FileMode) (*os.File, error)
+	// lost tells the owner once a failed reopen made the store unusable.
+	lost lostSignal
 }
 
 // Open opens (or creates) the cache in dir with the 32-byte master key.
@@ -86,7 +90,7 @@ func Open(dir string, masterKey []byte) (Store, error) {
 		seal.destroy()
 		return nil, err
 	}
-	return &boltStore{db: db, dir: dir, path: path, seal: seal, limits: defaultCaps()}, nil
+	return &boltStore{db: db, dir: dir, path: path, seal: seal, limits: defaultCaps(), opener: openNoFollow}, nil
 }
 
 func prepare(dir, path string) error {
@@ -188,6 +192,7 @@ func (s *boltStore) Wipe() error {
 
 func (s *boltStore) closeLocked() error {
 	if s.db == nil {
+		s.seal.destroy() // a lost store may still hold the key (idempotent)
 		return ErrClosed
 	}
 	s.clearPanicCount() // a launch with no panic ends the streak

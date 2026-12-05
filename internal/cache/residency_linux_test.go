@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	bolt "go.etcd.io/bbolt"
-
 	"messages-native/internal/domain"
 )
 
@@ -133,16 +131,4 @@ func TestMaintainAfterCompactionLeavesMappingCold(t *testing.T) {
 	if after := mappedKB(t, path); float64(after) > residencyReleasedShare*float64(fileKB(t, path)) {
 		t.Fatalf("Maintain with compaction left %d of %d kB resident", after, fileKB(t, path))
 	}
-}
-
-func TestRealBytesSkipsPageWalkUnderCap(t *testing.T) {
-	s, _ := seedResidencyCache(t)
-	must(t, s.db.View(func(tx *bolt.Tx) error {
-		stats, _ := s.threadStats(tx)
-		limit := caps{conversations: 1, perConversation: 1, bytes: int(tx.Size())}
-		if got := s.inRealBytes(tx, stats, limit); got != limit {
-			t.Fatalf("file fits the cap: got %+v, want the cap unchanged", got)
-		}
-		return nil
-	}))
 }
